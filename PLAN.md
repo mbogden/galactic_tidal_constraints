@@ -230,7 +230,7 @@ how-to guides.
 | `docs/modules/image_creator.md` | The Image Creator's config, pixel frame and steps | Exists |
 | `docs/modules/metrics.md` | The Metrics stage: the method registry, input kinds, each method | Exists |
 | `docs/modules/derived.md` | The Derived stage: derived or metric, the registry, each method | Exists (the methods; not yet in `simr`) |
-| `docs/modules/gzm.md` | The Galaxy Zoo: Mergers module: downloading the models | Exists |
+| `docs/modules/gzm.md` | The Galaxy Zoo: Mergers module: downloading the models, choosing sets to simulate | Exists |
 | `docs/modules/<module>.md` | The same for each later module | With the module or after it |
 | `docs/guides/running_spam.md` | Compile and run SPAM itself, from Python or as the Fortran program | Exists |
 | `docs/guides/running_on_babbage.md` | A how-to for setting up an experiment and launching runs on Babbage | Exists (CPU only) |

@@ -1,6 +1,8 @@
-"""Galaxy Zoo: Mergers models: download them from the project's website.
+"""Galaxy Zoo: Mergers models: download them from the project's website, and choose sets of them to simulate.
 
     python -m galactic_tidal_constraints.gzm download --out DIR [--targets T ...] [--force] [--log-level INFO]
+    python -m galactic_tidal_constraints.gzm select --source DIR --out DIR [--targets T ...] [--per-bin 10]
+        [--bin-width 0.1] [--seed 0] [--particles 100000] [--force] [--log-level INFO]
 
 The 62 targets' model files come from https://data.galaxyzoo.org/mergers.html (Holincheck et al. 2016,
 MNRAS 459, 720, doi:10.1093/mnras/stw649). Each file lists a target's models, the scored ones first, then a
@@ -13,19 +15,34 @@ MNRAS 459, 720, doi:10.1093/mnras/stw649). Each file lists a target's models, th
   volunteers has only its ID before the tab.
 - an entry in `manifest.json`: where and when it was downloaded, its size and checksum, and its line counts.
 
+`select` reads a downloaded `<target>.txt`, keeps its scored models, and chooses up to `per_bin` of them
+from each score bin (0.1 wide by default), at random with a fixed seed, so a set spans good, middling and
+bad models evenly. It writes one folder per target, ready for `simr`:
+
+- `models.txt`: the chosen models' 14 parameters, best score first (`simr --models`).
+- `selection.csv`: each one's Zoo ID, score, wins and comparisons, in the same row order, after two `#`
+  lines: `models.txt`'s SHA-256 (check it before joining scores to results) and what the set was chosen from.
+- `config.json`: a `simr` config with Wallin's settings, as the models were made (`simr_config`).
+
 Exit codes: 0 when every target was done, 1 when any failed (the others are still kept).
 """
 
 import argparse
+import csv
 import gzip
 import hashlib
+import io
 import json
 import logging
+import math
 import sys
 import urllib.request
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+
+import numpy as np
 
 logger = logging.getLogger(__name__)
 
@@ -157,6 +174,185 @@ def download(targets: Iterable[str], out: Path, force: bool = False,
     return results
 
 
+# ---------------------------------------------------------------------------------------------------------
+# select
+
+N_PARAMETERS = 14  # the model values simr uses (x to theta2); a line holds SPAM's 34
+SAVE = ["sim.particles", "sim.unperturbed", "sim.timing"]
+FILES = ("models.txt", "selection.csv", "config.json")
+_BIN_EDGE = 1e-9  # a score this close below a bin edge counts as on it (0.3 / 0.1 = 2.9999…)
+
+
+@dataclass(frozen=True)
+class ZooModel:
+    """One scored model: its Zoo ID, score, votes, and its 14 parameters as written in the file."""
+    zoo_id: str
+    score: str  # kept as text, so selection.csv repeats the file's value exactly
+    wins: int
+    comparisons: int
+    parameters: tuple[str, ...]  # the first 14 values, as text, so models.txt repeats them exactly
+
+    @property
+    def score_value(self) -> float:
+        return float(self.score)
+
+
+def read_target(path: str | Path) -> list[ZooModel]:
+    """A trimmed `<target>.txt`'s scored models, in file order. Unscored models are skipped.
+
+    Raises ValueError naming the line when a line isn't `<id>[,<score>,<wins>,<comparisons>]`, a tab and at
+    least 14 numbers.
+    """
+    path = Path(path)
+    models = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        try:
+            head, values = line.split("\t", 1)
+            fields = head.split(",")
+            parameters = tuple(v.strip() for v in values.split(",")[:N_PARAMETERS])
+            if len(parameters) < N_PARAMETERS:
+                raise ValueError(f"{len(parameters)} values, needs {N_PARAMETERS}")
+            [float(v) for v in parameters]
+            if len(fields) == 1:
+                continue  # never shown to volunteers: no score
+            if len(fields) != 4:
+                raise ValueError(f"{len(fields)} fields before the tab, needs 1 or 4")
+            zoo_id, score, wins, comparisons = fields
+            float(score)
+            models.append(ZooModel(zoo_id, score, int(wins), int(comparisons), parameters))
+        except ValueError as error:
+            raise ValueError(f"{path}, line {number}: {error}") from None
+    return models
+
+
+def score_bins(models: list[ZooModel], bin_width: float = 0.1) -> list[list[ZooModel]]:
+    """The models in each score bin, [0, w), [w, 2w) … with a score of 1 in the top bin, in file order.
+
+    `bin_width` must divide 1 evenly (0.1, 0.2, 0.25, 0.5 …).
+    """
+    count = round(1 / bin_width) if 0 < bin_width <= 1 else 0
+    if count == 0 or not math.isclose(count * bin_width, 1):
+        raise ValueError(f"bin_width must divide 1 evenly, got {bin_width}")
+    bins: list[list[ZooModel]] = [[] for _ in range(count)]
+    for model in models:
+        if not 0 <= model.score_value <= 1:
+            raise ValueError(f"{model.zoo_id}: score {model.score} is outside [0, 1]")
+        bins[min(int(model.score_value / bin_width + _BIN_EDGE), count - 1)].append(model)
+    return bins
+
+
+def choose(models: list[ZooModel], bin_width: float = 0.1, per_bin: int = 10, seed: int = 0) -> list[ZooModel]:
+    """Up to `per_bin` models from each score bin, at random (numpy's generator with `seed`), best score first.
+
+    A bin with fewer gives all of them. The same models, settings and seed always give the same set. Ties in
+    score are ordered by Zoo ID.
+    """
+    if per_bin < 1:
+        raise ValueError(f"per_bin must be at least 1, got {per_bin}")
+    rng = np.random.default_rng(seed)
+    chosen = []
+    for members in score_bins(models, bin_width):
+        if len(members) <= per_bin:
+            chosen.extend(members)
+        else:
+            chosen.extend(members[i] for i in sorted(rng.choice(len(members), per_bin, replace=False)))
+    return sorted(chosen, key=lambda m: (-m.score_value, m.zoo_id))
+
+
+def simr_config(particles: int = 100_000) -> dict:
+    """The `simr` config for Galaxy Zoo: Mergers models, with Wallin's settings, as the models were made.
+
+    `particles` per galaxy; `lnl` 0.001 and heat 0 as in the Java the project ran; Wallin's normalization,
+    heat and start time; seed 0. It saves the particles, the unperturbed disks and the timing.
+    """
+    return {
+        "run": {"save": list(SAVE)},
+        "simulator": {
+            "n1": particles, "n2": particles, "lnl": 0.001, "heat1": 0.0, "heat2": 0.0,
+            "normalization": "wallin", "heat_mode": "wallin", "start": "wallin", "seed": 0,
+        },
+    }
+
+
+def sha256_file(path: str | Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def write_selection(models: list[ZooModel], folder: str | Path, config: dict, source: str,
+                    force: bool = False) -> None:
+    """Write `models.txt`, `selection.csv` and `config.json` into `folder` (see the module doc).
+
+    `source` is the second `#` line's text (what the set was chosen from). Raises FileExistsError when any of
+    the three files exists, unless `force`.
+    """
+    folder = Path(folder)
+    existing = [name for name in FILES if (folder / name).exists()]
+    if existing and not force:
+        raise FileExistsError(f"{folder} already has {', '.join(existing)} (use --force to replace them)")
+    folder.mkdir(parents=True, exist_ok=True)
+    models_text = "".join(",".join(m.parameters) + "\n" for m in models)
+    (folder / "models.txt").write_text(models_text, encoding="utf-8", newline="\n")
+
+    rows = io.StringIO(newline="")
+    writer = csv.writer(rows, lineterminator="\n")
+    writer.writerow(["zoo_id", "score", "wins", "comparisons"])
+    writer.writerows([m.zoo_id, m.score, m.wins, m.comparisons] for m in models)
+    digest = hashlib.sha256(models_text.encode("utf-8")).hexdigest()
+    header = f"# models.txt sha256: {digest}\n# source: {source}\n"
+    (folder / "selection.csv").write_text(header + rows.getvalue(), encoding="utf-8", newline="\n")
+    (folder / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+
+def read_selection(folder: str | Path) -> list[dict]:
+    """A folder's `selection.csv` rows (`zoo_id`, `score`, `wins`, `comparisons`), after checking `models.txt`.
+
+    Raises ValueError when `models.txt` isn't the file the selection was written with.
+    """
+    folder = Path(folder)
+    lines = (folder / "selection.csv").read_text(encoding="utf-8").splitlines()
+    expected = lines[0].removeprefix("# models.txt sha256: ").strip()
+    if sha256_file(folder / "models.txt") != expected:
+        raise ValueError(f"{folder / 'models.txt'} changed since selection.csv was written")
+    rows = list(csv.DictReader(line for line in lines if not line.startswith("#")))
+    for row in rows:
+        row["score"] = float(row["score"])
+        row["wins"], row["comparisons"] = int(row["wins"]), int(row["comparisons"])
+    return rows
+
+
+def select(targets: Iterable[str], source: str | Path, out: str | Path, bin_width: float = 0.1,
+           per_bin: int = 10, seed: int = 0, particles: int = 100_000, force: bool = False) -> dict[str, dict]:
+    """Choose each target's set from `source/<target>.txt` and write it to `out/<target>/`.
+
+    Returns `{target: {"chosen", "scored", "per_bin"}}`, or `{"error": ...}` for a target that failed (logged;
+    the others go on).
+    """
+    source, out = Path(source), Path(out)
+    config = simr_config(particles)
+    results: dict[str, dict] = {}
+    for target in targets:
+        try:
+            path = source / f"{target}.txt"
+            models = read_target(path)
+            chosen = choose(models, bin_width, per_bin, seed)
+            note = (f"{path.name} sha256 {sha256_file(path)}, bin_width {bin_width}, per_bin {per_bin}, "
+                    f"seed {seed}")
+            write_selection(chosen, out / target, config, note, force)
+        except Exception as error:  # one target's failure doesn't stop the others
+            logger.exception("%s: failed", target)
+            results[target] = {"error": f"{type(error).__name__}: {error}"}
+            continue
+        counts = [len(b) for b in score_bins(chosen, bin_width)]
+        results[target] = {"chosen": len(chosen), "scored": len(models), "per_bin": counts}
+        logger.info("%s: chose %d of %d scored models; per bin %s", target, len(chosen), len(models), counts)
+    return results
+
+
+# ---------------------------------------------------------------------------------------------------------
+# command line
+
 def main(argv: list[str] | None = None) -> int:
     """Run the command line (`sys.argv` by default). Returns the exit code."""
     parser = argparse.ArgumentParser(prog="python -m galactic_tidal_constraints.gzm", description=__doc__,
@@ -164,20 +360,36 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     get = commands.add_parser("download", help="download the model files and trim them at #rejected")
     get.add_argument("--out", type=Path, required=True, help="folder to write into (e.g. ../data/gzm/source)")
-    get.add_argument("--targets", nargs="+", default=list(TARGETS), metavar="T",
-                     help="targets to download (default: all 62)")
     get.add_argument("--force", action="store_true", help="download again even if the .gz is already there")
-    get.add_argument("--log-level", default="INFO")
+
+    pick = commands.add_parser("select", help="choose models evenly by score and write simr inputs")
+    pick.add_argument("--source", type=Path, required=True, help="the folder download wrote")
+    pick.add_argument("--out", type=Path, required=True, help="folder for one subfolder per target")
+    pick.add_argument("--per-bin", type=int, default=10, help="models per score bin (default 10)")
+    pick.add_argument("--bin-width", type=float, default=0.1, help="score bin width (default 0.1)")
+    pick.add_argument("--seed", type=int, default=0, help="seed for choosing models (default 0)")
+    pick.add_argument("--particles", type=int, default=100_000, help="particles per galaxy (default 100000)")
+    pick.add_argument("--force", action="store_true", help="replace a target's existing files")
+    for command in (get, pick):
+        command.add_argument("--targets", nargs="+", default=list(TARGETS), metavar="T",
+                             help="targets (default: all 62)")
+        command.add_argument("--log-level", default="INFO")
     args = parser.parse_args(argv)
     logging.basicConfig(level=args.log_level.upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     unknown = [t for t in args.targets if t not in TARGETS]
     if unknown:
         parser.error(f"unknown targets: {', '.join(unknown)}")
-    results = download(args.targets, args.out, args.force)
+    if args.command == "download":
+        results = download(args.targets, args.out, args.force)
+        scored = sum(entry.get("scored", 0) for entry in results.values())
+        summary = f"{scored} scored models kept"
+    else:
+        results = select(args.targets, args.source, args.out, args.bin_width, args.per_bin, args.seed,
+                         args.particles, args.force)
+        summary = f"{sum(entry.get('chosen', 0) for entry in results.values())} models chosen"
     failed = [t for t, entry in results.items() if "error" in entry]
-    scored = sum(entry.get("scored", 0) for entry in results.values())
-    logger.info("done: %d targets, %d failed, %d scored models kept", len(results), len(failed), scored)
+    logger.info("done: %d targets, %d failed, %s", len(results), len(failed), summary)
     if failed:
         logger.error("failed: %s", ", ".join(failed))
     return 1 if failed else 0

@@ -6,7 +6,8 @@ interacting galaxies, each scored by volunteers. `gzm` rebuilds that set from th
 the models and their human scores can be used as a fixed test set (e.g. for image comparison metrics).
 Cite the paper when using the data, as the [project page](https://data.galaxyzoo.org/mergers.html) asks.
 
-Only downloading exists so far.
+Two commands so far: `download` gets the model files, and `select` chooses an evenly scored set of each
+target's models and writes it as `simr` inputs. Running them is plain `simr`.
 
 ## `download`
 
@@ -39,6 +40,51 @@ each file), which `<target>.txt` leaves out.
 failed target (a network error, or a download that isn't gzip) is logged and left out of the manifest;
 the others go on, and the exit code is 1.
 
+## `select`
+
+```bash
+python -m galactic_tidal_constraints.gzm select --source ../data/gzm/source --out gzm-sample \
+    [--targets T ...] [--per-bin 10] [--bin-width 0.1] [--seed 0] [--particles 100000] [--force]
+python -m galactic_tidal_constraints.simr --models gzm-sample/<target>/models.txt \
+    --config gzm-sample/<target>/config.json --output runs/<target>
+```
+
+```python
+models = gzm.read_target(source / "587722984435351614.txt")   # scored models, file order
+chosen = gzm.choose(models, bin_width=0.1, per_bin=10, seed=0)  # best score first
+```
+
+Most models score low (about three quarters below 0.3), so taking them all, or the top few, gives a
+lopsided set. `select` takes up to `per_bin` models from each score bin instead: [0, 0.1), [0.1, 0.2) …
+[0.9, 1.0], a score of 1 in the top bin. A bin with more is sampled at random (numpy's generator with
+`seed`); one with fewer gives all of them. Unscored models are left out. The defaults are the standard
+sample: the same source files and settings always give the same set.
+
+| Function | Returns |
+|---|---|
+| `read_target(path)` | A `<target>.txt`'s scored models as `ZooModel`s (`zoo_id`, `score`, `wins`, `comparisons`, `parameters`: the first 14 values, kept as the file's text), in file order. A malformed line is a ValueError naming it |
+| `score_bins(models, bin_width)` | The models in each bin. `bin_width` must divide 1 evenly |
+| `choose(models, bin_width, per_bin, seed)` | The chosen set, best score first (ties by Zoo ID) |
+| `simr_config(particles)` | The `simr` config below |
+| `write_selection(models, folder, config, source, force)` | Writes the three files; won't replace them without `force` |
+| `read_selection(folder)` | `selection.csv`'s rows, after checking that `models.txt` is unchanged |
+| `select(targets, source, out, …)` | All of the above per target, into `out/<target>/`; per target the counts chosen per bin, or its error |
+
+**Each target's folder:**
+
+| File | What it is |
+|---|---|
+| `models.txt` | The chosen models' 14 parameters, one per line, best score first, as `simr --models` reads them. In a fresh `simr` output, line 1 is `model_000000/` |
+| `selection.csv` | `zoo_id,score,wins,comparisons`, one row per line of `models.txt`, in the same order. Two `#` lines come first: `models.txt`'s SHA-256, and the source (`<target>.txt`'s SHA-256, `bin_width`, `per_bin`, `seed`). Read it with `read_selection`, or skip the `#` lines (`pandas.read_csv(..., comment="#")`) and check the hash yourself |
+| `config.json` | The `simr` config |
+
+**The config** (`simr_config`) uses the settings the models were made with, the Java version the project
+ran (JSPAM's `archive/src/`): `n1` = `n2` = `particles`, `lnl` 0.001, heat 0, and `normalization`,
+`heat_mode` and `start` set to `"wallin"` ([spam_physics.md](../spam_physics.md)); seed 0. It saves
+`sim.particles`, `sim.unperturbed` and `sim.timing`.
+
 ## Known issues
+- Scores join to `simr`'s results by row order only: `models.txt` carries no Zoo IDs. The hash in
+  `selection.csv` catches a `models.txt` edited or re-sorted after it was written.
 - The target files (`.pair`, `.meta`, the target images and their frames) aren't on the website as a
   download; `download` doesn't fetch them.

@@ -91,6 +91,138 @@ def test_a_non_gzip_download_fails_that_target_only(tmp_path):
     assert list(json.loads((tmp_path / "manifest.json").read_text())) == ["hst_Arp_148"]
 
 
-def test_command_line_rejects_unknown_targets(tmp_path):
+@pytest.mark.parametrize("command", ["download", "select"])
+def test_command_line_rejects_unknown_targets(tmp_path, command):
+    extra = ["--source", str(tmp_path)] if command == "select" else []
     with pytest.raises(SystemExit):
-        gzm.main(["download", "--out", str(tmp_path), "--targets", "not_a_target"])
+        gzm.main([command, *extra, "--out", str(tmp_path), "--targets", "not_a_target"])
+
+
+# ---------------------------------------------------------------------------------------------------------
+# select
+
+PARAMS = [f"{v}" for v in range(1, 15)]  # 14 distinct values, so a model's line is recognizable
+
+
+def model_line(zoo_id, score=None, wins=1, comparisons=2, first=1.0):
+    head = zoo_id if score is None else f"{zoo_id},{score},{wins},{comparisons}"
+    values = [str(first), *PARAMS[1:], *(["0.5"] * 20)]  # 34 values, as in the real files
+    return head + "\t" + ",".join(values)
+
+
+def zoo(zoo_id, score, first="1"):
+    return gzm.ZooModel(zoo_id, str(score), 1, 2, (first, *PARAMS[1:]))
+
+
+def write_target(folder, lines, target="587722984435351614"):
+    (folder / f"{target}.txt").write_text("".join(line + "\n" for line in lines))
+    return folder / f"{target}.txt"
+
+
+def test_read_target_keeps_scored_models_and_their_text(tmp_path):
+    path = write_target(tmp_path, [model_line("a_1", "0.9459459459459459", 35, 37, first=-9.93853),
+                                   model_line("b_2")])
+    [model] = gzm.read_target(path)
+    assert (model.zoo_id, model.score, model.wins, model.comparisons) == ("a_1", "0.9459459459459459", 35, 37)
+    assert model.parameters == ("-9.93853", *PARAMS[1:])
+
+
+@pytest.mark.parametrize("line, message", [
+    ("a_1,0.5,1,2", "values"),                          # no tab
+    ("a_1,0.5,1\t" + ",".join(["1"] * 34), "fields"),   # three fields before the tab
+    ("a_1,0.5,1,2\t" + ",".join(["1"] * 13), "13 values"),
+    ("a_1,high,1,2\t" + ",".join(["1"] * 34), "line 2"),
+])
+def test_read_target_names_a_bad_line(tmp_path, line, message):
+    path = write_target(tmp_path, [model_line("ok_1", 0.5), line])
+    with pytest.raises(ValueError, match=message):
+        gzm.read_target(path)
+    with pytest.raises(ValueError, match="line 2"):
+        gzm.read_target(path)
+
+
+def test_score_bins_edges():
+    models = [zoo("a", 0.0), zoo("b", 0.0999), zoo("c", 0.1), zoo("d", 0.3), zoo("e", 0.95), zoo("f", 1.0)]
+    bins = gzm.score_bins(models, 0.1)
+    assert len(bins) == 10
+    assert [[m.zoo_id for m in b] for b in bins] == [["a", "b"], ["c"], [], ["d"], [], [], [], [], [], ["e", "f"]]
+    assert len(gzm.score_bins(models, 0.25)) == 4
+
+
+@pytest.mark.parametrize("width", [0.3, 0, 1.5])
+def test_score_bins_needs_a_width_that_divides_one(width):
+    with pytest.raises(ValueError, match="bin_width"):
+        gzm.score_bins([zoo("a", 0.5)], width)
+
+
+def test_choose_caps_each_bin_and_sorts_best_first():
+    models = [zoo(f"low_{i:02}", 0.05) for i in range(30)] + [zoo("mid", 0.55), zoo("top", 0.91), zoo("top2", 0.97)]
+    chosen = gzm.choose(models, 0.1, per_bin=10, seed=0)
+    assert [m.zoo_id for m in chosen[:3]] == ["top2", "top", "mid"]
+    assert len(chosen) == 13
+    assert [len(b) for b in gzm.score_bins(chosen)] == [10, 0, 0, 0, 0, 1, 0, 0, 0, 2]
+    assert len({m.zoo_id for m in chosen}) == 13
+
+
+def test_choose_is_repeatable_and_the_seed_matters():
+    models = [zoo(f"m_{i:03}", i / 200) for i in range(200)]
+    first = gzm.choose(models, seed=0)
+    assert first == gzm.choose(models, seed=0)
+    assert first != gzm.choose(models, seed=1)
+    assert [m.score_value for m in first] == sorted((m.score_value for m in first), reverse=True)
+
+
+def test_simr_config_passes_simrs_checks():
+    pytest.importorskip("jspam")
+    from galactic_tidal_constraints.simr import simr
+
+    returned, saved, simulators, *_ = simr._read_request(gzm.simr_config(4000))
+    assert saved == gzm.SAVE
+    [config] = simulators
+    assert (config.n1, config.n2, config.lnl, config.heat1, config.heat2) == (4000, 4000, 0.001, 0.0, 0.0)
+    assert (config.normalization, config.heat_mode, config.start, config.seed) == ("wallin", "wallin", "wallin", 0)
+
+
+def test_select_writes_the_three_files(tmp_path):
+    source, out = tmp_path / "source", tmp_path / "out"
+    source.mkdir()
+    write_target(source, [model_line("lo", 0.1, first=-1.5), model_line("un"), model_line("hi", 0.9, first=-2.5)])
+    results = gzm.select(["587722984435351614"], source, out, particles=4000)
+    assert results["587722984435351614"]["chosen"] == 2
+
+    folder = out / "587722984435351614"
+    assert sorted(p.name for p in folder.iterdir()) == sorted(gzm.FILES)
+    models_txt = (folder / "models.txt").read_text()
+    assert models_txt.splitlines()[0] == ",".join(["-2.5", *PARAMS[1:]])  # best first, 14 values, as written
+    lines = (folder / "selection.csv").read_text().splitlines()
+    assert lines[0] == f"# models.txt sha256: {gzm.sha256_file(folder / 'models.txt')}"
+    assert lines[1].startswith("# source: 587722984435351614.txt sha256 ") and lines[1].endswith("seed 0")
+    assert lines[2:] == ["zoo_id,score,wins,comparisons", "hi,0.9,1,2", "lo,0.1,1,2"]
+    assert json.loads((folder / "config.json").read_text()) == gzm.simr_config(4000)
+    assert [r["zoo_id"] for r in gzm.read_selection(folder)] == ["hi", "lo"]
+
+
+def test_models_txt_reads_in_simr(tmp_path):
+    pytest.importorskip("jspam")
+    from galactic_tidal_constraints.simr import simr
+
+    gzm.write_selection([zoo("a", 0.5)], tmp_path, gzm.simr_config(), "test")
+    assert simr.read_models(tmp_path / "models.txt").shape == (1, 14)
+
+
+def test_read_selection_catches_a_changed_models_file(tmp_path):
+    gzm.write_selection([zoo("a", 0.5, "-1"), zoo("b", 0.4, "-2")], tmp_path, gzm.simr_config(), "test")
+    lines = (tmp_path / "models.txt").read_text().splitlines()
+    (tmp_path / "models.txt").write_text("\n".join(reversed(lines)) + "\n")
+    with pytest.raises(ValueError, match="changed"):
+        gzm.read_selection(tmp_path)
+
+
+def test_select_wont_overwrite_without_force(tmp_path):
+    source, out = tmp_path / "source", tmp_path / "out"
+    source.mkdir()
+    write_target(source, [model_line("a", 0.5)])
+    gzm.select(["587722984435351614"], source, out)
+    results = gzm.select(["587722984435351614"], source, out)
+    assert "FileExistsError" in results["587722984435351614"]["error"]
+    assert "chosen" in gzm.select(["587722984435351614"], source, out, force=True)["587722984435351614"]
