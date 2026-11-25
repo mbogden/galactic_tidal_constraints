@@ -1,21 +1,25 @@
 """Galaxy Zoo: Mergers models: download them from the project's website, and choose sets of them to simulate.
 
-    python -m galactic_tidal_constraints.gzm download --out DIR [--targets T ...] [--force] [--log-level INFO]
-    python -m galactic_tidal_constraints.gzm select --source DIR --out DIR [--targets T ...] [--per-bin 10]
+    python -m galactic_tidal_constraints.gzm download --data DIR [--targets T ...] [--force] [--log-level INFO]
+    python -m galactic_tidal_constraints.gzm select --data DIR --out DIR [--targets T ...] [--per-bin 10]
         [--bin-width 0.1] [--seed 0] [--particles 100000] [--force] [--log-level INFO]
 
 The 62 targets' model files come from https://data.galaxyzoo.org/mergers.html (Holincheck et al. 2016,
 MNRAS 459, 720, doi:10.1093/mnras/stw649). Each file lists a target's models, the scored ones first, then a
-`#rejected` line and the models volunteers rejected in the first round (no scores). For each target,
-`download` keeps:
+`#rejected` line and the models volunteers rejected in the first round (no scores). Everything goes in one
+data folder (`--data`, e.g. `../data/gzm`). For each target, `download` writes:
 
-- `<target>_combined.txt.gz`: the file as downloaded, untouched.
-- `<target>.txt`: its model lines above `#rejected` (blank lines dropped). Each line is
+- `source/<target>_combined.txt.gz`: the file as downloaded, untouched.
+- `source/<target>.txt`: its model lines above `#rejected` (blank lines dropped). Each line is
   `<model id>,<score>,<wins>,<comparisons>`, a tab and the model's 34 SPAM values; a model never shown to
   volunteers has only its ID before the tab.
-- an entry in `manifest.json`: where and when it was downloaded, its size and checksum, and its line counts.
+- an entry in `source/manifest.json`: where and when it was downloaded, its size and checksum, and its counts.
+- the target's folder (`target_folder`: `sdss_<id>`, or the `hst_…` name as is), with every scored model,
+  best score first: `models.txt` (the 14 parameters, `simr --models`) and `scores.csv` (each one's Zoo ID,
+  score, wins and comparisons, in the same row order, after two `#` lines: `models.txt`'s SHA-256 and the
+  source file's).
 
-`select` reads a downloaded `<target>.txt`, keeps its scored models, and chooses up to `per_bin` of them
+`select` reads a downloaded `source/<target>.txt`, keeps its scored models, and chooses up to `per_bin` of them
 from each score bin (0.1 wide by default), at random with a fixed seed, so a set spans good, middling and
 bad models evenly. It writes one folder per target, ready for `simr`:
 
@@ -49,6 +53,7 @@ logger = logging.getLogger(__name__)
 URL = "https://data.galaxyzoo.org/galaxy-zoo-mergers/parameter_files/{target}_combined.txt.gz"
 REJECTED_MARKER = "#rejected"
 MANIFEST = "manifest.json"
+SOURCE = "source"  # the data folder's subfolder for the website's files
 
 TARGETS = (
     "1237678620102623480", "587722984435351614", "587724234257137777", "587726033843585146",
@@ -70,6 +75,11 @@ TARGETS = (
 )
 
 _GZIP_MAGIC = b"\x1f\x8b"
+
+
+def target_folder(target: str) -> str:
+    """A target's folder name in the data folder: `sdss_<id>` for an SDSS ID, the `hst_…` name as is."""
+    return f"sdss_{target}" if target.isdigit() else target
 
 
 def model_url(target: str) -> str:
@@ -148,21 +158,24 @@ def download_target(target: str, out: Path, force: bool = False,
     }
 
 
-def download(targets: Iterable[str], out: Path, force: bool = False,
+def download(targets: Iterable[str], data: Path, force: bool = False,
              fetcher: Callable[[str], bytes] = fetch) -> dict[str, dict]:
-    """Download each target into `out` and update `out/manifest.json`. Returns the entries, failures included.
+    """Download each target into `data/source/`, update its `manifest.json`, and write the target's folder.
 
-    A failed target is logged and recorded as `{"error": ...}`, and the rest go on. An entry that reused a file
-    keeps the `downloaded` date the manifest already had.
+    Returns the manifest entries, failures included. A failed target is logged and recorded as
+    `{"error": ...}`, and the rest go on. An entry that reused a file keeps the `downloaded` date the manifest
+    already had. The target folders are rewritten every time, from the files in `source/`.
     """
-    out = Path(out)
-    out.mkdir(parents=True, exist_ok=True)
-    manifest_path = out / MANIFEST
+    data = Path(data)
+    source = data / SOURCE
+    source.mkdir(parents=True, exist_ok=True)
+    manifest_path = source / MANIFEST
     manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
     results: dict[str, dict] = {}
     for target in targets:
         try:
-            entry = download_target(target, out, force, fetcher)
+            entry = download_target(target, source, force, fetcher)
+            write_target(target, data)
         except Exception as error:  # one target's failure doesn't stop the others
             logger.exception("%s: failed", target)
             results[target] = {"error": f"{type(error).__name__}: {error}"}
@@ -258,7 +271,12 @@ def choose(models: list[ZooModel], bin_width: float = 0.1, per_bin: int = 10, se
             chosen.extend(members)
         else:
             chosen.extend(members[i] for i in sorted(rng.choice(len(members), per_bin, replace=False)))
-    return sorted(chosen, key=lambda m: (-m.score_value, m.zoo_id))
+    return best_first(chosen)
+
+
+def best_first(models: list[ZooModel]) -> list[ZooModel]:
+    """The models sorted by score, best first; ties by Zoo ID."""
+    return sorted(models, key=lambda m: (-m.score_value, m.zoo_id))
 
 
 def simr_config(particles: int = 100_000) -> dict:
@@ -280,6 +298,38 @@ def sha256_file(path: str | Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def write_models(models: list[ZooModel], folder: str | Path, table: str, source: str) -> None:
+    """Write `models.txt` and its table (`table`, e.g. `scores.csv`) into `folder`, in the models' order.
+
+    The table is `zoo_id,score,wins,comparisons` after two `#` lines: `models.txt`'s SHA-256, and `source`.
+    """
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    models_text = "".join(",".join(m.parameters) + "\n" for m in models)
+    (folder / "models.txt").write_text(models_text, encoding="utf-8", newline="\n")
+
+    rows = io.StringIO(newline="")
+    writer = csv.writer(rows, lineterminator="\n")
+    writer.writerow(["zoo_id", "score", "wins", "comparisons"])
+    writer.writerows([m.zoo_id, m.score, m.wins, m.comparisons] for m in models)
+    digest = hashlib.sha256(models_text.encode("utf-8")).hexdigest()
+    header = f"# models.txt sha256: {digest}\n# source: {source}\n"
+    (folder / table).write_text(header + rows.getvalue(), encoding="utf-8", newline="\n")
+
+
+def write_target(target: str, data: str | Path) -> Path:
+    """Write a target's folder (`models.txt`, `scores.csv`) from `data/source/<target>.txt`. Returns the folder.
+
+    Every scored model, best first; unscored models stay only in `source/`.
+    """
+    data = Path(data)
+    path = data / SOURCE / f"{target}.txt"
+    folder = data / target_folder(target)
+    write_models(best_first(read_target(path)), folder, "scores.csv",
+                 f"{SOURCE}/{path.name} sha256 {sha256_file(path)}")
+    return folder
+
+
 def write_selection(models: list[ZooModel], folder: str | Path, config: dict, source: str,
                     force: bool = False) -> None:
     """Write `models.txt`, `selection.csv` and `config.json` into `folder` (see the module doc).
@@ -291,30 +341,21 @@ def write_selection(models: list[ZooModel], folder: str | Path, config: dict, so
     existing = [name for name in FILES if (folder / name).exists()]
     if existing and not force:
         raise FileExistsError(f"{folder} already has {', '.join(existing)} (use --force to replace them)")
-    folder.mkdir(parents=True, exist_ok=True)
-    models_text = "".join(",".join(m.parameters) + "\n" for m in models)
-    (folder / "models.txt").write_text(models_text, encoding="utf-8", newline="\n")
-
-    rows = io.StringIO(newline="")
-    writer = csv.writer(rows, lineterminator="\n")
-    writer.writerow(["zoo_id", "score", "wins", "comparisons"])
-    writer.writerows([m.zoo_id, m.score, m.wins, m.comparisons] for m in models)
-    digest = hashlib.sha256(models_text.encode("utf-8")).hexdigest()
-    header = f"# models.txt sha256: {digest}\n# source: {source}\n"
-    (folder / "selection.csv").write_text(header + rows.getvalue(), encoding="utf-8", newline="\n")
+    write_models(models, folder, "selection.csv", source)
     (folder / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
-def read_selection(folder: str | Path) -> list[dict]:
-    """A folder's `selection.csv` rows (`zoo_id`, `score`, `wins`, `comparisons`), after checking `models.txt`.
+def read_selection(folder: str | Path, table: str = "selection.csv") -> list[dict]:
+    """A folder's table rows (`zoo_id`, `score`, `wins`, `comparisons`), after checking `models.txt`.
 
-    Raises ValueError when `models.txt` isn't the file the selection was written with.
+    `table` is `selection.csv` (a run folder) or `scores.csv` (a target's folder). Raises ValueError when
+    `models.txt` isn't the file the table was written with.
     """
     folder = Path(folder)
-    lines = (folder / "selection.csv").read_text(encoding="utf-8").splitlines()
+    lines = (folder / table).read_text(encoding="utf-8").splitlines()
     expected = lines[0].removeprefix("# models.txt sha256: ").strip()
     if sha256_file(folder / "models.txt") != expected:
-        raise ValueError(f"{folder / 'models.txt'} changed since selection.csv was written")
+        raise ValueError(f"{folder / 'models.txt'} changed since {table} was written")
     rows = list(csv.DictReader(line for line in lines if not line.startswith("#")))
     for row in rows:
         row["score"] = float(row["score"])
@@ -322,14 +363,14 @@ def read_selection(folder: str | Path) -> list[dict]:
     return rows
 
 
-def select(targets: Iterable[str], source: str | Path, out: str | Path, bin_width: float = 0.1,
+def select(targets: Iterable[str], data: str | Path, out: str | Path, bin_width: float = 0.1,
            per_bin: int = 10, seed: int = 0, particles: int = 100_000, force: bool = False) -> dict[str, dict]:
-    """Choose each target's set from `source/<target>.txt` and write it to `out/<target>/`.
+    """Choose each target's set from `data/source/<target>.txt` and write it to `out/<target>/`.
 
     Returns `{target: {"chosen", "scored", "per_bin"}}`, or `{"error": ...}` for a target that failed (logged;
     the others go on).
     """
-    source, out = Path(source), Path(out)
+    source, out = Path(data) / SOURCE, Path(out)
     config = simr_config(particles)
     results: dict[str, dict] = {}
     for target in targets:
@@ -359,11 +400,9 @@ def main(argv: list[str] | None = None) -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     get = commands.add_parser("download", help="download the model files and trim them at #rejected")
-    get.add_argument("--out", type=Path, required=True, help="folder to write into (e.g. ../data/gzm/source)")
     get.add_argument("--force", action="store_true", help="download again even if the .gz is already there")
 
     pick = commands.add_parser("select", help="choose models evenly by score and write simr inputs")
-    pick.add_argument("--source", type=Path, required=True, help="the folder download wrote")
     pick.add_argument("--out", type=Path, required=True, help="folder for one subfolder per target")
     pick.add_argument("--per-bin", type=int, default=10, help="models per score bin (default 10)")
     pick.add_argument("--bin-width", type=float, default=0.1, help="score bin width (default 0.1)")
@@ -371,6 +410,8 @@ def main(argv: list[str] | None = None) -> int:
     pick.add_argument("--particles", type=int, default=100_000, help="particles per galaxy (default 100000)")
     pick.add_argument("--force", action="store_true", help="replace a target's existing files")
     for command in (get, pick):
+        command.add_argument("--data", type=Path, required=True,
+                             help="the data folder: source/ and one folder per target (e.g. ../data/gzm)")
         command.add_argument("--targets", nargs="+", default=list(TARGETS), metavar="T",
                              help="targets (default: all 62)")
         command.add_argument("--log-level", default="INFO")
@@ -381,11 +422,11 @@ def main(argv: list[str] | None = None) -> int:
     if unknown:
         parser.error(f"unknown targets: {', '.join(unknown)}")
     if args.command == "download":
-        results = download(args.targets, args.out, args.force)
+        results = download(args.targets, args.data, args.force)
         scored = sum(entry.get("scored", 0) for entry in results.values())
         summary = f"{scored} scored models kept"
     else:
-        results = select(args.targets, args.source, args.out, args.bin_width, args.per_bin, args.seed,
+        results = select(args.targets, args.data, args.out, args.bin_width, args.per_bin, args.seed,
                          args.particles, args.force)
         summary = f"{sum(entry.get('chosen', 0) for entry in results.values())} models chosen"
     failed = [t for t, entry in results.items() if "error" in entry]

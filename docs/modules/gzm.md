@@ -9,48 +9,71 @@ Cite the paper when using the data, as the [project page](https://data.galaxyzoo
 Two commands so far: `download` gets the model files, and `select` chooses an evenly scored set of each
 target's models and writes it as `simr` inputs. Running them is plain `simr`.
 
+## The data folder
+Both commands take one data folder (`--data`, e.g. `../data/gzm`, outside the repo):
+
+```
+data/gzm/
+├── source/                       the website's files (download)
+│   ├── manifest.json
+│   ├── 587722984435351614_combined.txt.gz
+│   └── 587722984435351614.txt
+├── sdss_587722984435351614/      one folder per target (download)
+│   ├── models.txt
+│   └── scores.csv
+├── hst_Arp_273/
+└── …
+```
+
+A target's folder is `sdss_<id>` for an SDSS ID and the `hst_…` name as is (`target_folder(target)`);
+the website's names (`gzm.TARGETS`) stay in `source/` and the URLs.
+
 ## `download`
 
 ```bash
-python -m galactic_tidal_constraints.gzm download --out ../data/gzm/source [--targets T ...] [--force]
+python -m galactic_tidal_constraints.gzm download --data ../data/gzm [--targets T ...] [--force]
 ```
 
 ```python
 from galactic_tidal_constraints import gzm
 
-results = gzm.download(["587722984435351614", "hst_Arp_273"], out)   # {target: manifest entry}
+results = gzm.download(["587722984435351614", "hst_Arp_273"], data)   # {target: manifest entry}
+rows = gzm.read_selection(data / "sdss_587722984435351614", "scores.csv")
 ```
 
 For each target (all 62 in `gzm.TARGETS` by default) it downloads
-`https://data.galaxyzoo.org/galaxy-zoo-mergers/parameter_files/<target>_combined.txt.gz` and writes into
-the output folder:
+`https://data.galaxyzoo.org/galaxy-zoo-mergers/parameter_files/<target>_combined.txt.gz` and writes:
 
 | File | What it is |
 |---|---|
-| `<target>_combined.txt.gz` | The file as downloaded, untouched |
-| `<target>.txt` | Its model lines above the `#rejected` line, blank lines dropped |
-| `manifest.json` | One entry per target: `url`, `downloaded` (UTC), `gz_bytes`, `gz_sha256`, and the model counts `models_total` (the whole file), `models_kept`, `scored`, `unscored` (the `.txt`) |
+| `source/<target>_combined.txt.gz` | The file as downloaded, untouched |
+| `source/<target>.txt` | Its model lines above the `#rejected` line, blank lines dropped |
+| `source/manifest.json` | One entry per target: `url`, `downloaded` (UTC), `gz_bytes`, `gz_sha256`, and the model counts `models_total` (the whole file), `models_kept`, `scored`, `unscored` (the `.txt`) |
+| `<folder>/models.txt` | Every scored model's 14 parameters, best score first (ties by Zoo ID), as `simr --models` reads them |
+| `<folder>/scores.csv` | `zoo_id,score,wins,comparisons`, one row per line of `models.txt`, in the same order, after two `#` lines: `models.txt`'s SHA-256, and `source/<target>.txt`'s. Read it with `read_selection(folder, "scores.csv")` |
+
+Unscored models (never shown to volunteers) stay only in `source/`.
 
 **A model file's lines:** `<model id>,<score>,<wins>,<comparisons>`, a tab, then the model's 34 SPAM values.
 A model never shown to volunteers has only its ID before the tab. The scored models come first; below
 `#rejected` are the many models volunteers rejected in the first round, with no scores (about 96% of
 each file), which `<target>.txt` leaves out.
 
-**Reruns:** an existing `.gz` is reused unless `--force`, and the `.txt` is always rewritten from it. A
-failed target (a network error, or a download that isn't gzip) is logged and left out of the manifest;
+**Reruns:** an existing `.gz` is reused unless `--force`, and the `.txt` and the target's folder are always
+rewritten from it. A failed target (a network error, or a download that isn't gzip) is logged and left out of the manifest;
 the others go on, and the exit code is 1.
 
 ## `select`
 
 ```bash
-python -m galactic_tidal_constraints.gzm select --source ../data/gzm/source --out gzm-sample \
+python -m galactic_tidal_constraints.gzm select --data ../data/gzm --out gzm-sample \
     [--targets T ...] [--per-bin 10] [--bin-width 0.1] [--seed 0] [--particles 100000] [--force]
 python -m galactic_tidal_constraints.simr --models gzm-sample/<target>/models.txt \
     --config gzm-sample/<target>/config.json --output runs/<target>
 ```
 
 ```python
-models = gzm.read_target(source / "587722984435351614.txt")   # scored models, file order
+models = gzm.read_target(data / "source" / "587722984435351614.txt")   # scored models, file order
 chosen = gzm.choose(models, bin_width=0.1, per_bin=10, seed=0)  # best score first
 ```
 
@@ -67,10 +90,13 @@ sample: the same source files and settings always give the same set.
 | `choose(models, bin_width, per_bin, seed)` | The chosen set, best score first (ties by Zoo ID) |
 | `simr_config(particles)` | The `simr` config below |
 | `write_selection(models, folder, config, source, force)` | Writes the three files; won't replace them without `force` |
-| `read_selection(folder)` | `selection.csv`'s rows, after checking that `models.txt` is unchanged |
-| `select(targets, source, out, …)` | All of the above per target, into `out/<target>/`; per target the counts chosen per bin, or its error |
+| `read_selection(folder, table="selection.csv")` | The table's rows, after checking that `models.txt` is unchanged |
+| `select(targets, data, out, …)` | All of the above per target, from `data/source/`, into `out/<target>/`; per target the counts chosen per bin, or its error |
 
-**Each target's folder:**
+For now `select` still writes to its own `--out` folder; it will write run folders inside each target's
+folder next.
+
+**Each target's selection folder:**
 
 | File | What it is |
 |---|---|

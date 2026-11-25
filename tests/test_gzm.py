@@ -1,4 +1,4 @@
-"""Tests for the Galaxy Zoo: Mergers download (no network: a fake fetcher stands in for the website)."""
+"""Tests for the Galaxy Zoo: Mergers module (no network: a fake fetcher stands in for the website)."""
 
 import gzip
 import json
@@ -55,24 +55,48 @@ def test_download_writes_the_files_and_manifest(tmp_path):
     fetcher = fake_fetcher()
     results = gzm.download(["587722984435351614"], tmp_path, fetcher=fetcher)
 
+    source = tmp_path / "source"
     entry = results["587722984435351614"]
     assert fetcher.calls == [gzm.model_url("587722984435351614")]
-    assert gzip.decompress((tmp_path / "587722984435351614_combined.txt.gz").read_bytes()).decode() == FILE_TEXT
-    txt = (tmp_path / "587722984435351614.txt").read_bytes().decode()
+    assert gzip.decompress((source / "587722984435351614_combined.txt.gz").read_bytes()).decode() == FILE_TEXT
+    txt = (source / "587722984435351614.txt").read_bytes().decode()
     assert txt == "".join(FILE_TEXT.splitlines(keepends=True)[:3])
     assert (entry["models_total"], entry["models_kept"], entry["scored"], entry["unscored"]) == (5, 3, 2, 1)
     assert entry["downloaded"] is not None
-    assert json.loads((tmp_path / "manifest.json").read_text()) == results
+    assert json.loads((source / "manifest.json").read_text()) == results
+
+
+def test_download_writes_the_target_folder(tmp_path):
+    gzm.download(["587722984435351614", "hst_Arp_273"], tmp_path, fetcher=fake_fetcher())
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["hst_Arp_273", "sdss_587722984435351614", "source"]
+
+    folder = tmp_path / "sdss_587722984435351614"
+    assert sorted(p.name for p in folder.iterdir()) == ["models.txt", "scores.csv"]
+    rows = gzm.read_selection(folder, "scores.csv")
+    assert [r["zoo_id"] for r in rows] == ["aaa_0001", "bbb_0002"]  # scored only, best first
+    assert (folder / "models.txt").read_text() == (",".join(["1.0"] * 14) + "\n") * 2
+    lines = (folder / "scores.csv").read_text().splitlines()
+    source_txt = tmp_path / "source" / "587722984435351614.txt"
+    assert lines[1] == f"# source: source/587722984435351614.txt sha256 {gzm.sha256_file(source_txt)}"
+
+
+def test_target_folder_names():
+    assert gzm.target_folder("587722984435351614") == "sdss_587722984435351614"
+    assert gzm.target_folder("hst_Arp_273") == "hst_Arp_273"
+    assert len({gzm.target_folder(t) for t in gzm.TARGETS}) == 62
 
 
 def test_download_reuses_an_existing_file_and_keeps_its_date(tmp_path):
     gzm.download(["hst_Arp_273"], tmp_path, fetcher=fake_fetcher())
-    first = json.loads((tmp_path / "manifest.json").read_text())["hst_Arp_273"]["downloaded"]
+    manifest = tmp_path / "source" / "manifest.json"
+    first = json.loads(manifest.read_text())["hst_Arp_273"]["downloaded"]
+    (tmp_path / "hst_Arp_273" / "scores.csv").unlink()
 
     fetcher = fake_fetcher()
     results = gzm.download(["hst_Arp_273"], tmp_path, fetcher=fetcher)
     assert fetcher.calls == []
     assert results["hst_Arp_273"]["downloaded"] == first
+    assert (tmp_path / "hst_Arp_273" / "scores.csv").exists()  # the target folder is rewritten from source/
 
     gzm.download(["hst_Arp_273"], tmp_path, force=True, fetcher=fetcher)
     assert len(fetcher.calls) == 1
@@ -86,16 +110,17 @@ def test_a_non_gzip_download_fails_that_target_only(tmp_path):
 
     results = gzm.download(["hst_Arp_273", "hst_Arp_148"], tmp_path, fetcher=fetcher)
     assert "error" in results["hst_Arp_273"]
-    assert not (tmp_path / "hst_Arp_273_combined.txt.gz").exists()
+    assert not (tmp_path / "source" / "hst_Arp_273_combined.txt.gz").exists()
+    assert not (tmp_path / "hst_Arp_273").exists()
     assert results["hst_Arp_148"]["scored"] == 2
-    assert list(json.loads((tmp_path / "manifest.json").read_text())) == ["hst_Arp_148"]
+    assert list(json.loads((tmp_path / "source" / "manifest.json").read_text())) == ["hst_Arp_148"]
 
 
 @pytest.mark.parametrize("command", ["download", "select"])
 def test_command_line_rejects_unknown_targets(tmp_path, command):
-    extra = ["--source", str(tmp_path)] if command == "select" else []
+    extra = ["--out", str(tmp_path)] if command == "select" else []
     with pytest.raises(SystemExit):
-        gzm.main([command, *extra, "--out", str(tmp_path), "--targets", "not_a_target"])
+        gzm.main([command, "--data", str(tmp_path), *extra, "--targets", "not_a_target"])
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -114,13 +139,13 @@ def zoo(zoo_id, score, first="1"):
     return gzm.ZooModel(zoo_id, str(score), 1, 2, (first, *PARAMS[1:]))
 
 
-def write_target(folder, lines, target="587722984435351614"):
+def write_source(folder, lines, target="587722984435351614"):
     (folder / f"{target}.txt").write_text("".join(line + "\n" for line in lines))
     return folder / f"{target}.txt"
 
 
 def test_read_target_keeps_scored_models_and_their_text(tmp_path):
-    path = write_target(tmp_path, [model_line("a_1", "0.9459459459459459", 35, 37, first=-9.93853),
+    path = write_source(tmp_path, [model_line("a_1", "0.9459459459459459", 35, 37, first=-9.93853),
                                    model_line("b_2")])
     [model] = gzm.read_target(path)
     assert (model.zoo_id, model.score, model.wins, model.comparisons) == ("a_1", "0.9459459459459459", 35, 37)
@@ -134,7 +159,7 @@ def test_read_target_keeps_scored_models_and_their_text(tmp_path):
     ("a_1,high,1,2\t" + ",".join(["1"] * 34), "line 2"),
 ])
 def test_read_target_names_a_bad_line(tmp_path, line, message):
-    path = write_target(tmp_path, [model_line("ok_1", 0.5), line])
+    path = write_source(tmp_path, [model_line("ok_1", 0.5), line])
     with pytest.raises(ValueError, match=message):
         gzm.read_target(path)
     with pytest.raises(ValueError, match="line 2"):
@@ -186,8 +211,8 @@ def test_simr_config_passes_simrs_checks():
 def test_select_writes_the_three_files(tmp_path):
     source, out = tmp_path / "source", tmp_path / "out"
     source.mkdir()
-    write_target(source, [model_line("lo", 0.1, first=-1.5), model_line("un"), model_line("hi", 0.9, first=-2.5)])
-    results = gzm.select(["587722984435351614"], source, out, particles=4000)
+    write_source(source, [model_line("lo", 0.1, first=-1.5), model_line("un"), model_line("hi", 0.9, first=-2.5)])
+    results = gzm.select(["587722984435351614"], tmp_path, out, particles=4000)
     assert results["587722984435351614"]["chosen"] == 2
 
     folder = out / "587722984435351614"
@@ -221,8 +246,8 @@ def test_read_selection_catches_a_changed_models_file(tmp_path):
 def test_select_wont_overwrite_without_force(tmp_path):
     source, out = tmp_path / "source", tmp_path / "out"
     source.mkdir()
-    write_target(source, [model_line("a", 0.5)])
-    gzm.select(["587722984435351614"], source, out)
-    results = gzm.select(["587722984435351614"], source, out)
+    write_source(source, [model_line("a", 0.5)])
+    gzm.select(["587722984435351614"], tmp_path, out)
+    results = gzm.select(["587722984435351614"], tmp_path, out)
     assert "FileExistsError" in results["587722984435351614"]["error"]
-    assert "chosen" in gzm.select(["587722984435351614"], source, out, force=True)["587722984435351614"]
+    assert "chosen" in gzm.select(["587722984435351614"], tmp_path, out, force=True)["587722984435351614"]
