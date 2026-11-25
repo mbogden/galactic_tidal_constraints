@@ -21,6 +21,6 @@ galaxy-collision simulations, scoring and optimization) as an installable, repro
   README's Install and Tests sections show. Not natively or in WSL.
 - When adding code, remake `examples/notebooks/next_step.ipynb` (gitignored, never committed) to show
   just that step's new features: worked examples and the data structures they return. Append lasting
-  features to the tour notebooks. Execute it in the image and render it (HTML) for the user to review.
+  features to the tour notebooks. Execute it in the image, saving the outputs in the notebook, for the user to review.
   For changes with no user-facing code (docs, refactors), skip it.
 - Follow the decisions in `PLAN.md`. Don't add tools or structure that aren't listed there without asking.
