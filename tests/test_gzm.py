@@ -118,9 +118,8 @@ def test_a_non_gzip_download_fails_that_target_only(tmp_path):
 
 @pytest.mark.parametrize("command", ["download", "select"])
 def test_command_line_rejects_unknown_targets(tmp_path, command):
-    extra = ["--out", str(tmp_path)] if command == "select" else []
     with pytest.raises(SystemExit):
-        gzm.main([command, "--data", str(tmp_path), *extra, "--targets", "not_a_target"])
+        gzm.main([command, "--data", str(tmp_path), "--targets", "not_a_target"])
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -208,23 +207,98 @@ def test_simr_config_passes_simrs_checks():
     assert (config.normalization, config.heat_mode, config.start, config.seed) == ("wallin", "wallin", "wallin", 0)
 
 
-def test_select_writes_the_three_files(tmp_path):
-    source, out = tmp_path / "source", tmp_path / "out"
-    source.mkdir()
-    write_source(source, [model_line("lo", 0.1, first=-1.5), model_line("un"), model_line("hi", 0.9, first=-2.5)])
-    results = gzm.select(["587722984435351614"], tmp_path, out, particles=4000)
-    assert results["587722984435351614"]["chosen"] == 2
+T = "587722984435351614"
 
-    folder = out / "587722984435351614"
-    assert sorted(p.name for p in folder.iterdir()) == sorted(gzm.FILES)
-    models_txt = (folder / "models.txt").read_text()
-    assert models_txt.splitlines()[0] == ",".join(["-2.5", *PARAMS[1:]])  # best first, 14 values, as written
-    lines = (folder / "selection.csv").read_text().splitlines()
-    assert lines[0] == f"# models.txt sha256: {gzm.sha256_file(folder / 'models.txt')}"
-    assert lines[1].startswith("# source: 587722984435351614.txt sha256 ") and lines[1].endswith("seed 0")
+
+def make_data(tmp_path, lines):
+    """A data folder with one target: its source/ file and its target folder, as download writes them."""
+    (tmp_path / "source").mkdir()
+    write_source(tmp_path / "source", lines)
+    return gzm.write_target(T, tmp_path)
+
+
+def test_choose_all_gives_every_model_best_first():
+    models = [zoo("b", 0.2), zoo("a", 0.9), zoo("c", 0.2)]
+    assert [m.zoo_id for m in gzm.choose(models, per_bin=None)] == ["a", "b", "c"]
+
+
+@pytest.mark.parametrize("particles, label", [(1000, "1k"), (100_000, "100k"), (1_000_000, "1m"),
+                                              (1500, "1500"), (None, "orbits")])
+def test_particles_label(particles, label):
+    assert gzm.particles_label(particles) == label
+
+
+def test_run_names():
+    assert gzm.run_name() == "bins10_per10_seed0_100k"
+    assert gzm.run_name(5, 0.2, 3, 4000) == "bins5_per5_seed3_4k"
+    assert gzm.run_name(None, particles=1000) == "all_1k"
+    assert gzm.run_name(None, seed=7, particles=None) == "all_orbits"  # the seed doesn't apply to all
+    assert "." not in gzm.run_name(10, 0.25, 0, 1500)
+
+
+def test_orbit_config_passes_simrs_checks():
+    pytest.importorskip("jspam")
+    from galactic_tidal_constraints.simr import simr
+
+    _, saved, simulators, *_ = simr._read_request(gzm.simr_config(None))
+    assert saved == ["sim.orbit"]
+    assert (simulators[0].lnl, simulators[0].start) == (0.001, "wallin")
+
+
+def test_read_target_folder_keeps_the_text_and_checks_the_files(tmp_path):
+    folder = make_data(tmp_path, [model_line("lo", "0.10", first=-1.5), model_line("hi", "0.90", first=-2.5)])
+    models = gzm.read_target_folder(folder)
+    assert [(m.zoo_id, m.score, m.parameters[0]) for m in models] == [("hi", "0.90", "-2.5"), ("lo", "0.10", "-1.5")]
+
+    (folder / "models.txt").write_text((folder / "models.txt").read_text() + ",".join(PARAMS) + "\n")
+    with pytest.raises(ValueError, match="changed"):
+        gzm.read_target_folder(folder)
+
+
+def test_select_writes_a_run_folder_inside_the_target(tmp_path):
+    folder = make_data(tmp_path, [model_line("lo", 0.1, first=-1.5), model_line("un"),
+                                  model_line("hi", 0.9, first=-2.5)])
+    results = gzm.select([T], tmp_path, particles=4000)
+    assert results[T]["folder"] == "sdss_587722984435351614/bins10_per10_seed0_4k"
+    assert results[T]["chosen"] == 2
+
+    run = folder / "bins10_per10_seed0_4k"
+    assert sorted(p.name for p in run.iterdir()) == sorted(gzm.FILES)
+    assert (run / "models.txt").read_text().splitlines()[0] == ",".join(["-2.5", *PARAMS[1:]])  # best first
+    lines = (run / "selection.csv").read_text().splitlines()
+    assert lines[0] == f"# models.txt sha256: {gzm.sha256_file(run / 'models.txt')}"
+    assert lines[1] == (f"# source: sdss_587722984435351614/scores.csv, models.txt sha256 "
+                        f"{gzm.sha256_file(folder / 'models.txt')}; bin_width 0.1, per_bin 10, seed 0")
     assert lines[2:] == ["zoo_id,score,wins,comparisons", "hi,0.9,1,2", "lo,0.1,1,2"]
-    assert json.loads((folder / "config.json").read_text()) == gzm.simr_config(4000)
-    assert [r["zoo_id"] for r in gzm.read_selection(folder)] == ["hi", "lo"]
+    assert json.loads((run / "config.json").read_text()) == gzm.simr_config(4000)
+    assert [r["zoo_id"] for r in gzm.read_selection(run)] == ["hi", "lo"]
+
+
+def test_select_all_orbits(tmp_path):
+    folder = make_data(tmp_path, [model_line(f"m_{i}", i / 10, first=-i) for i in range(1, 6)])
+    results = gzm.select([T], tmp_path, per_bin=None, particles=None)
+    run = folder / "all_orbits"
+    assert results[T]["chosen"] == 5
+    assert (run / "models.txt").read_text() == (folder / "models.txt").read_text()  # every model, same order
+    assert (run / "selection.csv").read_text().splitlines()[1].endswith("; all")
+    assert json.loads((run / "config.json").read_text()) == gzm.simr_config(None)
+
+
+def test_select_command_line(tmp_path):
+    folder = make_data(tmp_path, [model_line("a", 0.5)])
+    assert gzm.main(["select", "--data", str(tmp_path), "--targets", T, "--per-bin", "all", "--orbits"]) == 0
+    assert (folder / "all_orbits" / "config.json").exists()
+    assert gzm.main(["select", "--data", str(tmp_path), "--targets", T, "--particles", "1000"]) == 0
+    assert (folder / "bins10_per10_seed0_1k" / "config.json").exists()
+    for bad in (["--per-bin", "some"], ["--particles", "1000", "--orbits"]):
+        with pytest.raises(SystemExit):
+            gzm.main(["select", "--data", str(tmp_path), "--targets", T, *bad])
+
+
+def test_select_fails_a_target_without_a_folder(tmp_path):
+    make_data(tmp_path, [model_line("a", 0.5)])
+    results = gzm.select([T, "hst_Arp_273"], tmp_path)
+    assert "chosen" in results[T] and "error" in results["hst_Arp_273"]
 
 
 def test_models_txt_reads_in_simr(tmp_path):
@@ -244,10 +318,7 @@ def test_read_selection_catches_a_changed_models_file(tmp_path):
 
 
 def test_select_wont_overwrite_without_force(tmp_path):
-    source, out = tmp_path / "source", tmp_path / "out"
-    source.mkdir()
-    write_source(source, [model_line("a", 0.5)])
-    gzm.select(["587722984435351614"], tmp_path, out)
-    results = gzm.select(["587722984435351614"], tmp_path, out)
-    assert "FileExistsError" in results["587722984435351614"]["error"]
-    assert "chosen" in gzm.select(["587722984435351614"], tmp_path, out, force=True)["587722984435351614"]
+    make_data(tmp_path, [model_line("a", 0.5)])
+    gzm.select([T], tmp_path)
+    assert "FileExistsError" in gzm.select([T], tmp_path)[T]["error"]
+    assert "chosen" in gzm.select([T], tmp_path, force=True)[T]

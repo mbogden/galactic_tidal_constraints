@@ -1,8 +1,8 @@
 """Galaxy Zoo: Mergers models: download them from the project's website, and choose sets of them to simulate.
 
     python -m galactic_tidal_constraints.gzm download --data DIR [--targets T ...] [--force] [--log-level INFO]
-    python -m galactic_tidal_constraints.gzm select --data DIR --out DIR [--targets T ...] [--per-bin 10]
-        [--bin-width 0.1] [--seed 0] [--particles 100000] [--force] [--log-level INFO]
+    python -m galactic_tidal_constraints.gzm select --data DIR [--targets T ...] [--per-bin 10|all]
+        [--bin-width 0.1] [--seed 0] [--particles 100000 | --orbits] [--force] [--log-level INFO]
 
 The 62 targets' model files come from https://data.galaxyzoo.org/mergers.html (Holincheck et al. 2016,
 MNRAS 459, 720, doi:10.1093/mnras/stw649). Each file lists a target's models, the scored ones first, then a
@@ -19,14 +19,18 @@ data folder (`--data`, e.g. `../data/gzm`). For each target, `download` writes:
   score, wins and comparisons, in the same row order, after two `#` lines: `models.txt`'s SHA-256 and the
   source file's).
 
-`select` reads a downloaded `source/<target>.txt`, keeps its scored models, and chooses up to `per_bin` of them
-from each score bin (0.1 wide by default), at random with a fixed seed, so a set spans good, middling and
-bad models evenly. It writes one folder per target, ready for `simr`:
+`select` writes a run folder inside each target's folder: which models (all of them, or up to `per_bin` from
+each score bin, 0.1 wide by default, at random with a fixed seed, so a set spans good, middling and bad
+models evenly) and how to simulate them (a particle count, or orbits only). Its name says both
+(`run_name`: `bins10_per10_seed0_100k`, `all_1k`, `all_orbits`). It holds the request, ready for `simr`:
 
 - `models.txt`: the chosen models' 14 parameters, best score first (`simr --models`).
 - `selection.csv`: each one's Zoo ID, score, wins and comparisons, in the same row order, after two `#`
   lines: `models.txt`'s SHA-256 (check it before joining scores to results) and what the set was chosen from.
 - `config.json`: a `simr` config with Wallin's settings, as the models were made (`simr_config`).
+
+`simr`'s output goes in the same folder (`--output` the run folder): what was done (`catalog.json`, one
+folder per model) next to what was asked.
 
 Exit codes: 0 when every target was done, 1 when any failed (the others are still kept).
 """
@@ -192,6 +196,7 @@ def download(targets: Iterable[str], data: Path, force: bool = False,
 
 N_PARAMETERS = 14  # the model values simr uses (x to theta2); a line holds SPAM's 34
 SAVE = ["sim.particles", "sim.unperturbed", "sim.timing"]
+ORBIT_SAVE = ["sim.orbit"]
 FILES = ("models.txt", "selection.csv", "config.json")
 _BIN_EDGE = 1e-9  # a score this close below a bin edge counts as on it (0.3 / 0.1 = 2.9999…)
 
@@ -256,12 +261,16 @@ def score_bins(models: list[ZooModel], bin_width: float = 0.1) -> list[list[ZooM
     return bins
 
 
-def choose(models: list[ZooModel], bin_width: float = 0.1, per_bin: int = 10, seed: int = 0) -> list[ZooModel]:
+def choose(models: list[ZooModel], bin_width: float = 0.1, per_bin: int | None = 10,
+           seed: int = 0) -> list[ZooModel]:
     """Up to `per_bin` models from each score bin, at random (numpy's generator with `seed`), best score first.
 
-    A bin with fewer gives all of them. The same models, settings and seed always give the same set. Ties in
-    score are ordered by Zoo ID.
+    A bin with fewer gives all of them; `per_bin` None gives every model. The same models, settings and seed
+    always give the same set. Ties in score are ordered by Zoo ID.
     """
+    if per_bin is None:
+        score_bins(models, bin_width)  # the same checks
+        return best_first(models)
     if per_bin < 1:
         raise ValueError(f"per_bin must be at least 1, got {per_bin}")
     rng = np.random.default_rng(seed)
@@ -279,19 +288,40 @@ def best_first(models: list[ZooModel]) -> list[ZooModel]:
     return sorted(models, key=lambda m: (-m.score_value, m.zoo_id))
 
 
-def simr_config(particles: int = 100_000) -> dict:
+def simr_config(particles: int | None = 100_000) -> dict:
     """The `simr` config for Galaxy Zoo: Mergers models, with Wallin's settings, as the models were made.
 
-    `particles` per galaxy; `lnl` 0.001 and heat 0 as in the Java the project ran; Wallin's normalization,
-    heat and start time; seed 0. It saves the particles, the unperturbed disks and the timing.
+    `particles` per galaxy, saving the particles, the unperturbed disks and the timing; or None for orbits
+    only (`sim.orbit`, no particles). `lnl` 0.001 and heat 0 as in the Java the project ran; Wallin's
+    normalization, heat and start time; seed 0.
     """
-    return {
-        "run": {"save": list(SAVE)},
-        "simulator": {
-            "n1": particles, "n2": particles, "lnl": 0.001, "heat1": 0.0, "heat2": 0.0,
-            "normalization": "wallin", "heat_mode": "wallin", "start": "wallin", "seed": 0,
-        },
-    }
+    simulator = {"lnl": 0.001, "heat1": 0.0, "heat2": 0.0,
+                 "normalization": "wallin", "heat_mode": "wallin", "start": "wallin", "seed": 0}
+    if particles is None:
+        return {"run": {"save": list(ORBIT_SAVE)}, "simulator": simulator}
+    if particles < 1:
+        raise ValueError(f"particles must be at least 1, got {particles}")
+    return {"run": {"save": list(SAVE)}, "simulator": {"n1": particles, "n2": particles, **simulator}}
+
+
+def particles_label(particles: int | None) -> str:
+    """A particle count as a run name's part: 1000 → `1k`, 100000 → `100k`, 1000000 → `1m`, 1500 → `1500`;
+    None → `orbits`."""
+    if particles is None:
+        return "orbits"
+    if particles % 1_000_000 == 0:
+        return f"{particles // 1_000_000}m"
+    if particles % 1000 == 0:
+        return f"{particles // 1000}k"
+    return str(particles)
+
+
+def run_name(per_bin: int | None = 10, bin_width: float = 0.1, seed: int = 0,
+             particles: int | None = 100_000) -> str:
+    """A run folder's name, from its choices: `bins10_per10_seed0_100k`, or `all_…` when `per_bin` is None
+    (every scored model; the bins and seed don't apply). No dots: the bins are counted, not their width."""
+    models = "all" if per_bin is None else f"bins{round(1 / bin_width)}_per{per_bin}_seed{seed}"
+    return f"{models}_{particles_label(particles)}"
 
 
 def sha256_file(path: str | Path) -> str:
@@ -363,36 +393,68 @@ def read_selection(folder: str | Path, table: str = "selection.csv") -> list[dic
     return rows
 
 
-def select(targets: Iterable[str], data: str | Path, out: str | Path, bin_width: float = 0.1,
-           per_bin: int = 10, seed: int = 0, particles: int = 100_000, force: bool = False) -> dict[str, dict]:
-    """Choose each target's set from `data/source/<target>.txt` and write it to `out/<target>/`.
+def read_target_folder(folder: str | Path) -> list[ZooModel]:
+    """A target folder's models (`models.txt` + `scores.csv`, checked against each other), in their order.
 
-    Returns `{target: {"chosen", "scored", "per_bin"}}`, or `{"error": ...}` for a target that failed (logged;
-    the others go on).
+    Scores and parameters keep the files' text, so a run folder repeats them exactly.
     """
-    source, out = Path(data) / SOURCE, Path(out)
+    folder = Path(folder)
+    rows = read_selection(folder, "scores.csv")  # checks the hash
+    lines = (folder / "models.txt").read_text(encoding="utf-8").splitlines()
+    table = [line for line in (folder / "scores.csv").read_text(encoding="utf-8").splitlines()
+             if not line.startswith("#")]
+    texts = list(csv.DictReader(table))
+    if not len(rows) == len(lines) == len(texts):
+        raise ValueError(f"{folder}: models.txt has {len(lines)} lines, scores.csv {len(rows)} rows")
+    return [ZooModel(text["zoo_id"], text["score"], row["wins"], row["comparisons"], tuple(line.split(",")))
+            for text, row, line in zip(texts, rows, lines)]
+
+
+def select(targets: Iterable[str], data: str | Path, bin_width: float = 0.1, per_bin: int | None = 10,
+           seed: int = 0, particles: int | None = 100_000, force: bool = False) -> dict[str, dict]:
+    """Choose each target's set from its folder and write a run folder inside it (`run_name`).
+
+    `per_bin` None takes every scored model; `particles` None simulates orbits only. Returns
+    `{target: {"folder", "chosen", "scored", "per_bin"}}` (`folder` relative to `data`), or `{"error": ...}`
+    for a target that failed (logged; the others go on).
+    """
+    data = Path(data)
     config = simr_config(particles)
+    name = run_name(per_bin, bin_width, seed, particles)
+    chosen_from = "all" if per_bin is None else f"bin_width {bin_width}, per_bin {per_bin}, seed {seed}"
     results: dict[str, dict] = {}
     for target in targets:
         try:
-            path = source / f"{target}.txt"
-            models = read_target(path)
+            folder = data / target_folder(target)
+            models = read_target_folder(folder)
             chosen = choose(models, bin_width, per_bin, seed)
-            note = (f"{path.name} sha256 {sha256_file(path)}, bin_width {bin_width}, per_bin {per_bin}, "
-                    f"seed {seed}")
-            write_selection(chosen, out / target, config, note, force)
+            note = (f"{folder.name}/scores.csv, models.txt sha256 {sha256_file(folder / 'models.txt')}; "
+                    f"{chosen_from}")
+            write_selection(chosen, folder / name, config, note, force)
         except Exception as error:  # one target's failure doesn't stop the others
             logger.exception("%s: failed", target)
             results[target] = {"error": f"{type(error).__name__}: {error}"}
             continue
         counts = [len(b) for b in score_bins(chosen, bin_width)]
-        results[target] = {"chosen": len(chosen), "scored": len(models), "per_bin": counts}
-        logger.info("%s: chose %d of %d scored models; per bin %s", target, len(chosen), len(models), counts)
+        results[target] = {"folder": f"{folder.name}/{name}", "chosen": len(chosen), "scored": len(models),
+                           "per_bin": counts}
+        logger.info("%s/%s: chose %d of %d scored models; per bin %s", folder.name, name, len(chosen),
+                    len(models), counts)
     return results
 
 
 # ---------------------------------------------------------------------------------------------------------
 # command line
+
+def _per_bin(text: str) -> int | None:
+    """`--per-bin`: a count, or `all` (None)."""
+    if text == "all":
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"must be a whole number or 'all', got {text!r}") from None
+
 
 def main(argv: list[str] | None = None) -> int:
     """Run the command line (`sys.argv` by default). Returns the exit code."""
@@ -402,13 +464,15 @@ def main(argv: list[str] | None = None) -> int:
     get = commands.add_parser("download", help="download the model files and trim them at #rejected")
     get.add_argument("--force", action="store_true", help="download again even if the .gz is already there")
 
-    pick = commands.add_parser("select", help="choose models evenly by score and write simr inputs")
-    pick.add_argument("--out", type=Path, required=True, help="folder for one subfolder per target")
-    pick.add_argument("--per-bin", type=int, default=10, help="models per score bin (default 10)")
+    pick = commands.add_parser("select", help="write a run folder per target: which models, how to simulate")
+    pick.add_argument("--per-bin", type=_per_bin, default=10,
+                      help="models per score bin, or 'all' for every scored model (default 10)")
     pick.add_argument("--bin-width", type=float, default=0.1, help="score bin width (default 0.1)")
     pick.add_argument("--seed", type=int, default=0, help="seed for choosing models (default 0)")
-    pick.add_argument("--particles", type=int, default=100_000, help="particles per galaxy (default 100000)")
-    pick.add_argument("--force", action="store_true", help="replace a target's existing files")
+    how = pick.add_mutually_exclusive_group()
+    how.add_argument("--particles", type=int, default=100_000, help="particles per galaxy (default 100000)")
+    how.add_argument("--orbits", action="store_true", help="orbits only, no particles")
+    pick.add_argument("--force", action="store_true", help="replace a run folder's request files")
     for command in (get, pick):
         command.add_argument("--data", type=Path, required=True,
                              help="the data folder: source/ and one folder per target (e.g. ../data/gzm)")
@@ -426,8 +490,8 @@ def main(argv: list[str] | None = None) -> int:
         scored = sum(entry.get("scored", 0) for entry in results.values())
         summary = f"{scored} scored models kept"
     else:
-        results = select(args.targets, args.data, args.out, args.bin_width, args.per_bin, args.seed,
-                         args.particles, args.force)
+        results = select(args.targets, args.data, args.bin_width, args.per_bin, args.seed,
+                         None if args.orbits else args.particles, args.force)
         summary = f"{sum(entry.get('chosen', 0) for entry in results.values())} models chosen"
     failed = [t for t, entry in results.items() if "error" in entry]
     logger.info("done: %d targets, %d failed, %s", len(results), len(failed), summary)

@@ -66,10 +66,10 @@ the others go on, and the exit code is 1.
 ## `select`
 
 ```bash
-python -m galactic_tidal_constraints.gzm select --data ../data/gzm --out gzm-sample \
-    [--targets T ...] [--per-bin 10] [--bin-width 0.1] [--seed 0] [--particles 100000] [--force]
-python -m galactic_tidal_constraints.simr --models gzm-sample/<target>/models.txt \
-    --config gzm-sample/<target>/config.json --output runs/<target>
+python -m galactic_tidal_constraints.gzm select --data ../data/gzm \
+    [--targets T ...] [--per-bin 10|all] [--bin-width 0.1] [--seed 0] [--particles 100000 | --orbits] [--force]
+RUN=../data/gzm/sdss_587722984435351614/bins10_per10_seed0_100k
+python -m galactic_tidal_constraints.simr --models $RUN/models.txt --config $RUN/config.json --output $RUN
 ```
 
 ```python
@@ -91,23 +91,23 @@ sample: the same source files and settings always give the same set.
 | `simr_config(particles)` | The `simr` config below |
 | `write_selection(models, folder, config, source, force)` | Writes the three files; won't replace them without `force` |
 | `read_selection(folder, table="selection.csv")` | The table's rows, after checking that `models.txt` is unchanged |
-| `select(targets, data, out, …)` | All of the above per target, from `data/source/`, into `out/<target>/`; per target the counts chosen per bin, or its error |
+| `read_target_folder(folder)` | A target folder's models, `models.txt` and `scores.csv` checked against each other |
+| `run_name(per_bin, bin_width, seed, particles)` | A run folder's name: `bins10_per10_seed0_100k`, `all_1k`, `all_orbits` (`per_bin` None = all; `particles` None = orbits) |
+| `select(targets, data, …)` | All of the above per target, from its folder into a run folder inside it; per target the run folder, the counts chosen per bin, or its error |
 
-For now `select` still writes to its own `--out` folder; it will write run folders inside each target's
-folder next.
-
-**Each target's selection folder:**
+**Each run folder** (`<target folder>/<run name>/`) holds the request, and `simr`'s output (`--output`
+the same folder) goes beside it:
 
 | File | What it is |
 |---|---|
 | `models.txt` | The chosen models' 14 parameters, one per line, best score first, as `simr --models` reads them. In a fresh `simr` output, line 1 is `model_000000/` |
-| `selection.csv` | `zoo_id,score,wins,comparisons`, one row per line of `models.txt`, in the same order. Two `#` lines come first: `models.txt`'s SHA-256, and the source (`<target>.txt`'s SHA-256, `bin_width`, `per_bin`, `seed`). Read it with `read_selection`, or skip the `#` lines (`pandas.read_csv(..., comment="#")`) and check the hash yourself |
+| `selection.csv` | `zoo_id,score,wins,comparisons`, one row per line of `models.txt`, in the same order. Two `#` lines come first: `models.txt`'s SHA-256, and the source (the target folder's `models.txt` SHA-256, then `bin_width`, `per_bin`, `seed`, or `all`). Read it with `read_selection`, or skip the `#` lines (`pandas.read_csv(..., comment="#")`) and check the hash yourself |
 | `config.json` | The `simr` config |
 
 **The config** (`simr_config`) uses the settings the models were made with, the Java version the project
 ran (JSPAM's `archive/src/`): `n1` = `n2` = `particles`, `lnl` 0.001, heat 0, and `normalization`,
 `heat_mode` and `start` set to `"wallin"` ([spam_physics.md](../spam_physics.md)); seed 0. It saves
-`sim.particles`, `sim.unperturbed` and `sim.timing`.
+`sim.particles`, `sim.unperturbed` and `sim.timing`, or with `--orbits` only `sim.orbit`.
 
 ## Known issues
 - Scores join to `simr`'s results by row order only: `models.txt` carries no Zoo IDs. The hash in
