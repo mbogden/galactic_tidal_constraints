@@ -2,9 +2,11 @@
 # v2 adds git, which uv needs to install jspam from GitHub.
 # v3 builds in every library in uv.lock (all dependency groups, jspam included; not this package),
 #    adds hdf5-tools (h5ls, h5dump), and records what it holds in /opt/gtc/.
+# v4 is v3 rebuilt from a newer uv.lock: jspam 4c99688, which adds a size per galaxy and a 1/r^2
+#    force past each galaxy's edge. Nothing else changes.
 # Build, from the repo's root (the context is the repo, for pyproject.toml and uv.lock):
-#   docker build -f docker/Dockerfile --build-arg GTC_COMMIT=$(git rev-parse HEAD) -t gtc-base-image:v3 .
-# Check:  docker run --rm gtc-base-image:v3 bash /opt/gtc/checks/run_all.sh
+#   docker build -f docker/Dockerfile --build-arg GTC_COMMIT=$(git rev-parse HEAD) -t gtc-base-image:v4 .
+# Check:  docker run --rm gtc-base-image:v4 bash /opt/gtc/checks/run_all.sh
 FROM ubuntu:24.04
 
 # System packages. Ubuntu 24.04's OpenMPI is 4.1.6, matching Babbage (openmpi4/4.1.6).

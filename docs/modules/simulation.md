@@ -55,6 +55,8 @@ Everything that sets a result, apart from the model. Frozen, and checked when ma
 | `lnl` | 0.1 | Strength of dynamical friction. Provisional (Wallin's is 0.001) |
 | `r_scale`, `m_halo`, `m_bulge`, `h_bulge`, `h_disk` | 10, 5.8, 0.3333, 0.2, 1.0 | The unit galaxy both galaxies are built from (Wallin's values) |
 | `normalization` | `"total"` | `"total"`: the unit galaxy's mass is always 1. `"wallin"`: divided by a fixed 7.13333 |
+| `far_force` | `"wallin"` | The force past a galaxy's edge. `"wallin"`: from SPAM's table, so it stops falling at r = 10. `"inverse_square"`: it falls as 1/r² at every distance |
+| `r_half1`, `r_half2` | `None`, `None` | Each galaxy's half-mass radius; `None` keeps the unit galaxy's own (about 0.47). Giving either needs `far_force="inverse_square"` |
 | `start` | `"pass"` | When the run starts: `"pass"`, `"wallin"` (SPAM's own search) or a negative time (below) |
 | `start_pass` | 1 | With `"pass"`: which close pass, 1 being the most recent |
 | `no_pass` | −5 | With `"pass"`, when that pass doesn't exist back to t = −30: start at this time, or `"error"` to raise a `ValueError` |
@@ -73,6 +75,8 @@ The defaults differ from Wallin's only in `heat_mode`, `lnl`, `normalization` an
 | `search_orbit(params, config)` | The secondary's center from now back to t = −30, one row per step, about `(30001, 7)` |
 | `find_passes(params, config)` | Every close pass on that path, most recent first, as a list of dicts (below) |
 | `mass_profile(config)` | The unit galaxy's tables, a dict of `(10000,)` arrays (below) |
+| `force(r, config, galaxy=1)` | The pull at each distance `r` from a galaxy of mass 1, as a run computes it: any distance, with the config's `far_force` and that galaxy's size (1: primary, 2: secondary). The same shape as `r` |
+| `half_mass_radius(config)` | The radius holding half the unit galaxy's mass, a number (about 0.47): each galaxy's size when its `r_half` is `None` |
 | `jspam_version()` | Where the installed `jspam` came from: `{"url", "commit"}` (`commit` is `None` for a local folder) |
 | `parse_model_string(text)` | A model, `(14,)` |
 
@@ -126,7 +130,8 @@ window's two ends aren't passes, so a pair still approaching now has no pass at 
 The unit galaxy as SPAM reads it, for a galaxy of mass 1: `"radius"` (SPAM units, 0.001 apart, to 10),
 the enclosed mass of `"halo"`, `"disk"`, `"bulge"` and `"total"`, and `"force"`, the pull at that
 radius. Multiply the masses and force by `mass1` or `mass2` for a real galaxy. Only the mass-model
-fields and `normalization` matter.
+fields and `normalization` matter: these are the unit galaxy's own tables, which `far_force`, `r_half1`
+and `r_half2` don't change. For the pull a run uses, at any distance, call `force`.
 
 ## Costs
 Measured in the project's image on a desktop CPU (i9-13900KF), one process, default config, for the
@@ -147,10 +152,11 @@ model's start time.
 ## Known issues
 SPAM's own limits, measured and explained in [spam_physics.md](../spam_physics.md):
 - Results are reliable up to about the first close pass and the tails it makes (no self-gravity).
-- Past r = 10 the force stops falling (Open questions).
+- Past r = 10 the force stops falling, unless `far_force="inverse_square"` (Open questions).
 - `r_scale` doesn't resize the galaxy; it scales the force outside it, like a mass factor (Open questions).
 - The `"pass"` start keeps SPAM's short lead, measured at the pass's speed, its fastest point.
-- Every galaxy has the same size, whatever its mass; `rout` only places the particles.
+- Every galaxy has the same size, whatever its mass, unless `r_half1` or `r_half2` is given; `rout`
+  only places the particles.
 
 ## Where to see it
 - `examples/notebooks/simulator_tour.ipynb`: a hands-on tour.
