@@ -41,8 +41,8 @@ so internal radius = 10 × r. `r_scale`, `h_bulge` and `h_disk` are in internal 
   placed. A unit galaxy for each galaxy is a possible future option.
 - **Wallin's mass normalization makes the mass-model values change a galaxy's total mass.** `sim` uses
   `"total"` instead, so `mass1` and `mass2` are true totals. [More](#normalization-what-the-unit-galaxy-is-divided-by)
-- **`r_scale` resizes the whole galaxy** and, outside the core, scales the force by
-  (10 / `r_scale`)². [More](#r_scale-the-halos-core-radius-and-the-size-of-everything)
+- **`r_scale` doesn't resize the galaxy**: it scales the force outside it by (10 / `r_scale`)², like
+  a hidden mass factor. [More](#r_scale-the-halos-core-radius-which-acts-as-a-strength)
 - **Dynamical friction only acts inside r = 2.** Wallin's `lnl` = 0.001 makes it nearly nothing;
   `sim` uses 0.1.
   [More](#lnl-dynamical-friction)
@@ -186,16 +186,20 @@ These shape the unit galaxy, so they change every force in the run.
     is cut off), so the unit galaxy is 0.9955, and changing a mass changes the total. For example,
     `m_halo` 11.6 gives 1.80, so the galaxy pulls 1.8× harder than `mass1` says.
 
-#### `r_scale`: the halo's core radius, and the size of everything
+#### `r_scale`: the halo's core radius, which acts as a strength
 - **Code:** `rchalo` in `init_distribution`. It sets the halo's profile (core radius `rchalo`, truncated
   by a Gaussian) **and the radius grid of all the tables**: `rad(j) = x × rchalo`, with x from 0.001 to
   2. But `df_index` reads the tables as if the grid were fixed at the default, 10. So row j, which the
   integrator uses at distance r, holds the galaxy at radius r × r_scale / 10. Not to be confused with
   the 22 parameters' `rscale1/2`, which do nothing.
-- **Physics:** in effect, a size for the whole galaxy, halo, disk and bulge together: `r_scale` = 20
-  makes the galaxy twice as large. Outside the core, where the enclosed mass is the whole galaxy, the
-  force at a given distance scales as (10 / `r_scale`)², measured as 4.000 at `r_scale` 5 and 0.250 at
-  20. So it's also, partly, a strength knob. The halo is cut off at 2 core radii (30 kpc by default).
+- **Physics:** despite its name, **not a size**. The table's grid and its read position stretch
+  together, so the galaxy always ends at r = 2 (30 kpc), whatever `r_scale` is. Inside, the shape
+  shifts a little, the other way from what a larger core suggests: the half-mass radius is 0.58 at
+  `r_scale` 5, 0.47 at 10 and 0.40 at 20, because `h_disk` and `h_bulge` are in internal units and
+  don't stretch with the grid. What it does change is the **strength**: outside the galaxy the force
+  is (10 / `r_scale`)² times the mass's, so a·r² for a mass-1 galaxy is 4.000 at `r_scale` 5 and 0.250
+  at 20. So it acts almost as a hidden mass factor, while `mass1` and `mass2` still report the
+  unscaled mass (measured 2026-11-30 from `jspam.mass_profile`, `"total"` normalization).
 
 #### `m_halo`: halo mass
 - **Code:** `mhalo` multiplies the halo's profile (normalized to 1 over all space) in
@@ -358,11 +362,12 @@ option, with Wallin's behavior kept (`PLAN.md`, Physics fixes).
   run on a wide orbit, where too much pull bends the orbit's history; Wallin's SDSS example is at
   r = 18.9 now, so its pull at the end of a run is about 3.6× too strong. A fix: plain 1/r² beyond the
   table. Details: [The extended potential](#the-extended-potential-what-we-run).
-- **Should `r_scale` change only the size?** It stretches the whole galaxy and also multiplies the
-  force outside the core by (10 / `r_scale`)², so it works partly as a strength knob. That matters
-  wherever `r_scale` is read as "halo size": an optimizer exploring it, or bounds taken from TNG50
-  halos. An option would rescale the force so `r_scale` changes only the shape. Details:
-  [`r_scale`](#r_scale-the-halos-core-radius-and-the-size-of-everything).
+- **Should `r_scale` be a size?** It doesn't resize the galaxy (it always ends at r = 2); it
+  multiplies the force outside it by (10 / `r_scale`)², so it works as a strength knob that trades
+  off against `mass1` and `mass2`. That matters wherever `r_scale` is read as "halo size": an
+  optimizer exploring it, or bounds taken from TNG50 halos. SPAM has no setting that changes the
+  galaxy's size, so a real size option would be new. Details:
+  [`r_scale`](#r_scale-the-halos-core-radius-which-acts-as-a-strength).
 
 Decided (2026-11-12): dynamical friction keeps its enclosed-mass density (`new_rho`, see
 [`lnl`](#lnl-dynamical-friction)), and runs from the old code aren't re-run; the bugs found there are
