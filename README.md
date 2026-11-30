@@ -36,28 +36,29 @@ original code:
   package at the commit pinned in `pyproject.toml`
 
 ## Install
-The project runs inside its image, [`ogdenm12/gtc-base-image:v2`](https://hub.docker.com/r/ogdenm12/gtc-base-image)
-(recipe: [docker/Dockerfile](docker/Dockerfile)). It has Python, uv, gfortran and OpenMPI 4.1.6.
-Use Docker on your own machine and Apptainer on clusters
+The project runs inside its image, [`ogdenm12/gtc-base-image:v3`](https://hub.docker.com/r/ogdenm12/gtc-base-image)
+(recipe: [docker/Dockerfile](docker/Dockerfile)). It has Python, uv, gfortran, OpenMPI 4.1.6 and
+every library `uv.lock` pins (`jspam` included), so nothing is installed: the image's `python` runs
+this package straight from your checkout. Use Docker on your own machine and Apptainer on clusters
 ([docs/guides/running_on_babbage.md](docs/guides/running_on_babbage.md)). From the repo's root:
 ```bash
-docker run --rm -it -v "$PWD:/src:ro" -v gtc-uv-cache:/root/.cache/uv ogdenm12/gtc-base-image:v2 bash -lc \
-  "cp -r /src /work && cd /work && uv sync --locked --group mpi && bash"
+docker run --rm -it -v "$PWD:/src:ro" ogdenm12/gtc-base-image:v3 bash -lc \
+  "cp -r /src /work && cd /work && export PYTHONPATH=/work/src && bash"
 ```
-The repo is mounted read-only and copied into the container, so the container's `.venv` stays out
-of your checkout. `-v gtc-uv-cache:/root/.cache/uv` keeps uv's cache in a Docker volume: without it,
-every container starts with an empty cache and `uv sync` re-downloads everything and rebuilds `jspam`
-from source (about 3 minutes); with it, repeat installs take about a second. In Git Bash on Windows,
-put `MSYS_NO_PATHCONV=1` before `docker run`, or Git Bash
-rewrites the `/src` path. To work on the repo in place, run notebooks or save data, see
+The repo is mounted read-only and copied into the container, so nothing is written to your checkout.
+In Git Bash on Windows, put `MSYS_NO_PATHCONV=1` before `docker run`, or Git Bash rewrites the `/src`
+path. If your `uv.lock` has changed since the image was built, use `uv sync` inside the image
+instead; for that, and to work on the repo in place, run notebooks or save data, see
 [docs/guides/docker_image.md](docs/guides/docker_image.md).
 
 Without the image: Python 3.12 or newer, git, `gfortran` and a C compiler (Linux, macOS or WSL).
 With [uv](https://docs.astral.sh/uv/), from the repo's root:
 ```bash
-uv sync                       # the package, jspam (compiled on install) and pytest
+uv sync                       # the package, jspam (compiled on install), pytest and h5py
 uv sync --group notebook      # also JupyterLab and matplotlib, for the notebooks
 uv sync --group mpi           # also mpi4py, for --mode mpi (needs an MPI library)
+uv sync --group tng           # h5py, for the TNG readers (already in a plain uv sync, for the tests)
+uv sync --group analysis      # also scipy, for analysis outside the package
 ```
 
 ## Quick start
@@ -82,8 +83,9 @@ request, the output folder and catalog, failures, modes) is in
 
 The notebooks in [`examples/notebooks/`](examples/notebooks/) are the guided way in:
 `simulator_tour.ipynb` for the Simulator stage, `simr_tour.ipynb` for the workflow,
-`image_tour.ipynb` for the Image Creator (on its own, through `simr`, and saving and loading images)
-and `metrics_tour.ipynb` for metrics, externals, derived arrays, the composite and what a run records.
+`image_tour.ipynb` for the Image Creator (on its own, through `simr`, and saving and loading images),
+`metrics_tour.ipynb` for metrics, externals, derived arrays, the composite and what a run records,
+and `tng_tour.ipynb` for reading the TNG target table and target archives (it needs the data folder).
 
 ## Docs
 | Doc | What it covers |
@@ -91,11 +93,13 @@ and `metrics_tour.ipynb` for metrics, externals, derived arrays, the composite a
 | [architecture.md](docs/architecture.md) | The planned structure of the whole project (a plan; partly built) |
 | [configuration.md](docs/configuration.md) | How to write a config: its sections, how lists combine, the checks, what's recorded, and examples |
 | [spam_physics.md](docs/spam_physics.md) | SPAM's physics and every setting the Simulator stage exposes, with code and open questions |
+| [tng_physics.md](docs/tng_physics.md) | What the IllustrisTNG values mean: units, the periodic box, how galaxies are defined, and how each fact was checked |
 | [modules/simr.md](docs/modules/simr.md) | How `simr` works: inputs, results, saving and reuse, the catalog, the command line |
 | [modules/simulation.md](docs/modules/simulation.md) | How the Simulator stage works: a model, `SimulatorConfig`, the functions and what they return, costs |
 | [modules/image_creator.md](docs/modules/image_creator.md) | How the Image Creator works: the config, the pixel frame, the image steps |
 | [modules/metrics.md](docs/modules/metrics.md) | How the Metrics stage works: the metrics table, input kinds, weights, each method, the composite |
 | [modules/derived.md](docs/modules/derived.md) | Derived arrays: arrays made from other arrays, for metrics to use as data or weights |
+| [modules/tng.md](docs/modules/tng.md) | The TNG module: reading the target table and archives, measuring a galaxy, the box edge, unit conversions |
 | [modules/gzm.md](docs/modules/gzm.md) | Galaxy Zoo: Mergers: downloading the 62 targets' models and human scores, choosing evenly scored sets as `simr` inputs |
 | [guides/running_spam.md](docs/guides/running_spam.md) | Compile and run SPAM itself, from Python or as the Fortran program |
 | [guides/running_on_babbage.md](docs/guides/running_on_babbage.md) | Set up an experiment and run `simr` on Babbage |
@@ -104,8 +108,9 @@ and `metrics_tour.ipynb` for metrics, externals, derived arrays, the composite a
 ## Repo layout
 ```
 src/galactic_tidal_constraints/
-└── simr/            simulation.py (Simulator stage), simr.py (workflow), image_creator.py (Image Creator),
+├── simr/            simulation.py (Simulator stage), simr.py (workflow), image_creator.py (Image Creator),
                      metrics.py (Metrics stage), derived.py (derived arrays), __main__.py (command line)
+└── tng.py           TNG targets: readers, galaxy measurements, units, measuring a target, SPAM's 14 parameters, a target's orbit and particles, the targets' files
 docs/                the docs above: overview and references at the top
 ├── modules/         one per code module
 └── guides/          how-to guides
@@ -121,16 +126,23 @@ tests/               pytest tests
 ## Tests
 In the image, from the repo's root:
 ```bash
-docker run --rm -v "$PWD:/src:ro" -v gtc-uv-cache:/root/.cache/uv ogdenm12/gtc-base-image:v2 bash -lc \
-  "cp -r /src /work && cd /work && uv sync --locked --group mpi && uv run pytest"
+docker run --rm -v "$PWD:/src:ro" ogdenm12/gtc-base-image:v3 bash -lc \
+  "cp -r /src /work && cd /work && PYTHONPATH=src python -m pytest"
 ```
-Inside a running container (or without the image):
+Inside a running container:
 ```bash
-uv run pytest                  # everything
-uv run pytest -m "not slow"    # skip the long tests
+python -m pytest                  # everything
+python -m pytest -m "not slow"    # skip the long tests
 ```
+Without the image (or in a `uv sync` environment), the same with `uv run pytest`.
 `test_original_jspam` needs Docker on the host, so it skips inside the container. To run that check,
 run `bash examples/spam/check_original_jspam.sh` on the host (Git Bash on Windows).
+
+## Acknowledgements
+This project uses data from the [IllustrisTNG](https://www.tng-project.org) project's TNG50 simulation
+(Nelson et al. 2019a, 2019b; Pillepich et al. 2019), and its targets were chosen with TNG's
+deep-learning morphology catalog, merger history catalog and SubLink merger trees. No TNG data is in
+this repository. References: [docs/tng_physics.md](docs/tng_physics.md#acknowledgement).
 
 ## License
 Licensed under the Academic Free License version 3.0. See [LICENSE](LICENSE). This project's use of

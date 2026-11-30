@@ -148,7 +148,7 @@ model's start time.
 SPAM's own limits, measured and explained in [spam_physics.md](../spam_physics.md):
 - Results are reliable up to about the first close pass and the tails it makes (no self-gravity).
 - Past r = 10 the force stops falling (Open questions).
-- `r_scale` also scales the force outside the core (Open questions).
+- `r_scale` doesn't resize the galaxy; it scales the force outside it, like a mass factor (Open questions).
 - The `"pass"` start keeps SPAM's short lead, measured at the pass's speed, its fastest point.
 - Every galaxy has the same size, whatever its mass; `rout` only places the particles.
 
