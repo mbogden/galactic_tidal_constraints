@@ -57,14 +57,22 @@ class SimulatorConfig:
         lnl, r_scale, m_halo, m_bulge, h_bulge, h_disk: the unit galaxy both galaxies are built from,
             scaled by their masses in the parameters. Defaults are Wallin's, except lnl.
             lnl: strength of dynamical friction (Coulomb logarithm). 0.1 by default; Wallin's 0.001 makes
-                friction almost nothing. It only acts while the centers are within r = 2.
-            r_scale: the halo's core radius. It also sets the radius grid of the galaxy's tables, so it
-                stretches every component, while SPAM still reads the tables at fixed distances.
+                friction almost nothing. It only acts while the centers are within the primary's edge
+                (r = 2, unless r_half1 changes it).
+            r_scale: the halo's core radius. Not a size: the galaxy still ends at r = 2. In effect a
+                strength, since the force outside the galaxy is (10 / r_scale)**2 times the mass's.
             m_halo, m_bulge: halo and bulge masses. h_bulge: bulge scale length.
             h_disk: disk scale length, which also sets the disk's mass.
         normalization: "total" (the default) divides the galaxy by its actual total mass, so it's always 1
             and the six values only change how the mass is distributed. "wallin" (the original) divides by
             a fixed 7.13333, so changing a mass changes the galaxy's total (and the defaults give 0.9955).
+        far_force: the force past a galaxy's edge, where all its mass is inside. "wallin" (the default, the
+            original) reads it from SPAM's table, which ends at r = 10, so past that it stops falling: 4 times
+            too strong at r = 20. "inverse_square": it falls as 1/r**2 from the edge, at every distance.
+        r_half1, r_half2: the primary's and secondary's half-mass radius (SPAM distance units). The unit
+            galaxy's profile is stretched to it at the same mass, so the force, the disk's starting speeds
+            and how far friction reaches (the primary's edge) follow. None (the default) keeps the unit
+            galaxy's own, about 0.47 (`half_mass_radius`). Giving either needs far_force="inverse_square".
         start: when the run starts (SPAM time, now = 0; one unit is about 87 Myr).
             "pass" (the default): `LEAD_FACTOR` x rout1 / speed before a close pass, chosen by `start_pass`
                 from the passes back to t = -30 (see `find_passes`).
@@ -91,6 +99,9 @@ class SimulatorConfig:
     h_bulge: float = 0.2
     h_disk: float = 1.0
     normalization: str = "total"
+    far_force: str = "wallin"
+    r_half1: float | None = None
+    r_half2: float | None = None
     start: str | float = "pass"
     start_pass: int = 1
     no_pass: str | float = -5.0
@@ -117,6 +128,16 @@ class SimulatorConfig:
             raise ValueError(
                 f"normalization must be one of {list(jspam.NORMALIZATIONS)}: {self.normalization!r}"
             )
+        if self.far_force not in jspam.FAR_FORCES:
+            raise ValueError(f"far_force must be one of {list(jspam.FAR_FORCES)}: {self.far_force!r}")
+        for name in ("r_half1", "r_half2"):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            if not value > 0:
+                raise ValueError(f"{name} must be positive: {value!r}")
+            if self.far_force != "inverse_square":
+                raise ValueError(f'{name} needs far_force="inverse_square"')
         if isinstance(self.start, str):
             if self.start not in ("pass", "wallin"):
                 raise ValueError(f'start must be "pass", "wallin" or a negative number: {self.start!r}')
@@ -339,14 +360,19 @@ def _jspam_args(params: np.ndarray | list[float], config: SimulatorConfig, t_sta
         "heat1": config.heat1,
         "heat2": config.heat2,
         "heat_mode": config.heat_mode,
-        "mass_model": _mass_model(config),
-        "normalization": config.normalization,
+        **_orbit_args(config),
     }
 
 
 def _orbit_args(config: SimulatorConfig) -> dict:
     """The parts of the config that move the galaxy centers, as jspam's keyword arguments."""
-    return {"mass_model": _mass_model(config), "normalization": config.normalization}
+    return {
+        "mass_model": _mass_model(config),
+        "normalization": config.normalization,
+        "far_force": config.far_force,
+        "r_half1": config.r_half1,
+        "r_half2": config.r_half2,
+    }
 
 
 def mass_profile(config: SimulatorConfig = SimulatorConfig()) -> dict[str, np.ndarray]:
@@ -358,6 +384,34 @@ def mass_profile(config: SimulatorConfig = SimulatorConfig()) -> dict[str, np.nd
         a particle feels at that radius. Multiply masses and force by mass1 or mass2 for a real galaxy.
     """
     return jspam.mass_profile(_mass_model(config), config.normalization)
+
+
+def half_mass_radius(config: SimulatorConfig = SimulatorConfig()) -> float:
+    """The radius holding half the unit galaxy's mass for this config's mass model (about 0.47, 7 kpc).
+
+    It's the size each galaxy has when its `r_half1` or `r_half2` is None.
+    """
+    return jspam.half_mass_radius(_mass_model(config), config.normalization)
+
+
+def force(r: np.ndarray | float, config: SimulatorConfig = SimulatorConfig(), galaxy: int = 1) -> np.ndarray:
+    """The pull at each distance r from a galaxy of mass 1, exactly as a run with this config computes it.
+
+    Unlike `mass_profile`, it isn't limited to the table: it takes any distance, and follows the
+    config's `far_force` and that galaxy's size.
+
+    Args:
+        r: distances from the galaxy's center (SPAM units), any shape.
+        config: sets the mass model, `far_force` and the sizes.
+        galaxy: 1 for the primary (`r_half1`) or 2 for the secondary (`r_half2`).
+
+    Returns:
+        The inward acceleration at each r, the same shape as r. Multiply by mass1 or mass2.
+    """
+    if galaxy not in (1, 2):
+        raise ValueError(f"galaxy must be 1 or 2: {galaxy!r}")
+    r_half = config.r_half1 if galaxy == 1 else config.r_half2
+    return jspam.force(r, r_half, config.far_force, _mass_model(config), config.normalization)
 
 
 def _mass_model(config: SimulatorConfig) -> dict[str, float]:

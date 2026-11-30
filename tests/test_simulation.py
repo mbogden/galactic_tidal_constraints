@@ -188,7 +188,8 @@ def test_config_defaults():
     assert asdict(config) == {
         "seed": 0, "n1": 1000, "n2": 1000, "heat1": 0.0, "heat2": 0.0, "heat_mode": "centered",
         "lnl": 0.1, "r_scale": 10.0, "m_halo": 5.8, "m_bulge": 0.3333, "h_bulge": 0.2, "h_disk": 1.0,
-        "normalization": "total", "start": "pass", "start_pass": 1, "no_pass": -5.0,
+        "normalization": "total", "far_force": "wallin", "r_half1": None, "r_half2": None,
+        "start": "pass", "start_pass": 1, "no_pass": -5.0,
     }  # fmt: skip
 
 
@@ -219,6 +220,8 @@ def test_config_accepts_numpy_integers():
         {"n1": 0}, {"n2": -5}, {"n1": 10.5}, {"heat1": -0.1}, {"heat2": -1}, {"heat_mode": "centred"},
         {"lnl": -0.1}, {"r_scale": 0}, {"m_halo": -1}, {"m_bulge": 0}, {"h_bulge": -0.2}, {"h_disk": 0},
         {"normalization": "unit"}, {"seed": -1}, {"seed": 1.5}, {"seed": None}, {"seed": True},
+        {"far_force": "point_mass"}, {"r_half1": 0.5}, {"r_half2": 0.5, "far_force": "wallin"},
+        {"r_half1": 0.0, "far_force": "inverse_square"}, {"r_half2": -1.0, "far_force": "inverse_square"},
     ],  # fmt: skip
 )
 def test_config_rejects_bad_values(bad):
@@ -531,3 +534,92 @@ def test_unperturbed_and_a_run_share_centers():
     now = sim.unperturbed_particles(PARAMS, replace(SMALL, seed=4))
     # A run ends 1 to 2 steps past now, so its secondary is close to, not exactly at, the model's position
     np.testing.assert_allclose(run[-1, :3], now[-1, :3], atol=0.02)
+
+
+# --- MDRN-5: the far force and a size per galaxy ------------------------------------------------------
+
+FAR = SimulatorConfig(far_force="inverse_square")
+HALF = sim.half_mass_radius()  # the unit galaxy's own half-mass radius
+
+
+def circle_model(r0, total_mass=400.0):
+    """Two equal galaxies with the secondary on a circle at r0, at Kepler's speed for their total mass."""
+    return np.array([r0, 0, 0, 0, np.sqrt(total_mass / r0), 0, total_mass / 2, total_mass / 2, 1, 1, 0, 0, 0, 0])
+
+
+def test_half_mass_radius_of_the_unit_galaxy():
+    np.testing.assert_allclose(HALF, 0.468, atol=0.002)
+    np.testing.assert_allclose(sim.force(HALF) * HALF**2, 0.5, atol=0.005)  # half the mass is inside it
+
+
+def test_force_matches_the_table_by_default():
+    profile = sim.mass_profile()
+    rows = np.array([300, 1000, 1900, 5000, 9990])
+    np.testing.assert_array_equal(sim.force(rows / 1000 + 0.0005), profile["force"][rows])
+
+
+def test_far_force_wallin_stops_falling_at_10_and_inverse_square_keeps_falling():
+    far = np.array([12.0, 20.0, 50.0])
+    np.testing.assert_allclose(sim.force(far) * far**2, (far / 10) ** 2, rtol=1e-3)
+    np.testing.assert_allclose(sim.force(far, FAR) * far**2, 1.0, rtol=1e-6)
+
+
+def test_inverse_square_keeps_a_wide_circular_orbit_on_its_circle():
+    model = circle_model(16.0)
+    wallin = np.linalg.norm(sim.search_orbit(model)[:, :3], axis=1)
+    fixed = np.linalg.norm(sim.search_orbit(model, FAR)[:, :3], axis=1)
+    assert wallin.min() < 0.8 * 16.0
+    np.testing.assert_allclose(fixed, 16.0, rtol=1e-5)
+
+
+def test_far_force_reaches_every_function():
+    """The wide SDSS model (r = 18.9 now) moves differently with it, in each function that calls SPAM."""
+    wallin, fixed = replace(SMALL, seed=1), replace(SMALL, seed=1, far_force="inverse_square")
+    assert not np.array_equal(sim.search_orbit(PARAMS, wallin), sim.search_orbit(PARAMS, fixed))
+    assert sim.get_timing(PARAMS, wallin)["t_start"] != sim.get_timing(PARAMS, fixed)["t_start"]
+    orbit = sim.simulate_orbit(PARAMS, fixed)
+    assert not np.array_equal(sim.simulate_orbit(PARAMS, wallin)[-1], orbit[-1])
+    run = sim.simulate_particles(PARAMS, fixed)
+    np.testing.assert_array_equal(run[-1], orbit[-1, :6])  # particles and orbit agree on the secondary
+    assert not np.array_equal(sim.simulate_particles(PARAMS, wallin), run)
+    assert not np.array_equal(sim.initial_state(PARAMS, wallin), sim.initial_state(PARAMS, fixed))
+
+
+def test_the_unit_galaxys_own_size_changes_nothing():
+    given = replace(FAR, r_half1=HALF, r_half2=HALF)
+    np.testing.assert_array_equal(sim.simulate_orbit(CLOSE_PARAMS, FAR), sim.simulate_orbit(CLOSE_PARAMS, given))
+
+
+def test_a_larger_galaxy_has_less_mass_inside_a_radius():
+    big = replace(FAR, r_half1=2 * HALF)
+    r = np.array([0.2, 0.5, 1.0, 3.0])
+    assert (sim.force(r, big) < sim.force(r, FAR)).all()
+    np.testing.assert_allclose(sim.force(r, big) * r**2, sim.force(r / 2, FAR) * (r / 2) ** 2, rtol=1e-12)
+    np.testing.assert_array_equal(sim.force(r, big, galaxy=2), sim.force(r, FAR))  # the secondary keeps its size
+    np.testing.assert_allclose(sim.force(8.0, big) * 64, 1.0, rtol=1e-6)  # past its edge at r = 4, all the mass
+
+
+def test_each_galaxys_size_changes_the_orbit_in_its_own_way():
+    default = sim.search_orbit(CLOSE_PARAMS, FAR)
+    primary = sim.search_orbit(CLOSE_PARAMS, replace(FAR, r_half1=2 * HALF))
+    secondary = sim.search_orbit(CLOSE_PARAMS, replace(FAR, r_half2=2 * HALF))
+    assert np.abs(primary - default).max() > 0.1
+    assert np.abs(secondary - default).max() > 0.1
+    assert np.abs(primary - secondary).max() > 0.1
+
+
+def test_sizes_reach_the_particles():
+    sized = replace(SMALL, seed=1, far_force="inverse_square", r_half1=1.5 * HALF, r_half2=0.7 * HALF)
+    now = sim.unperturbed_particles(CLOSE_PARAMS, sized)
+    primary = now[: SMALL.n1]
+    r = np.linalg.norm(primary[:, :3], axis=1)
+    speed_squared = (primary[:, 3:] ** 2).sum(axis=1)
+    # Each disk starts on circular orbits in its own galaxy's force: v**2 = mass * force * r
+    np.testing.assert_allclose(speed_squared, CLOSE_PARAMS[6] * sim.force(r, sized, galaxy=1) * r, rtol=1e-10)
+    run = sim.simulate_particles(CLOSE_PARAMS, sized)
+    np.testing.assert_array_equal(run[-1], sim.simulate_orbit(CLOSE_PARAMS, sized)[-1, :6])
+
+
+def test_force_rejects_an_unknown_galaxy():
+    with pytest.raises(ValueError):
+        sim.force(1.0, FAR, galaxy=3)

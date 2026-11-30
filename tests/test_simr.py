@@ -563,6 +563,8 @@ def test_bad_models_files_name_the_line(tmp_path, text, message):
     "entry, message",
     [
         ({"lnl": "0.1"}, r"simulator\[0\]\.lnl must be a number: '0.1'"),
+        ({"r_half1": "0.5"}, r"simulator\[0\]\.r_half1 must be a number or null: '0.5'"),
+        ({"r_half1": 0.5}, r'simulator\[0\]: r_half1 needs far_force="inverse_square"'),
         ({"n1": 10.0}, r"simulator\[0\]\.n1 must be a whole number"),
         ({"n1": True}, r"simulator\[0\]\.n1 must be a whole number"),
         ({"heat_mode": 1}, r"simulator\[0\]\.heat_mode must be text"),

@@ -2484,7 +2484,7 @@ def _type_name(hint) -> str:
     if typing.get_origin(hint) is tuple:
         return f"a list of {len(typing.get_args(hint))} ({', '.join(map(_type_name, typing.get_args(hint)))})"
     options = typing.get_args(hint) if typing.get_args(hint) else (hint,)
-    words = {int: "a whole number", float: "a number", str: "text", bool: "true or false"}
+    words = {int: "a whole number", float: "a number", str: "text", bool: "true or false", type(None): "null"}
     return " or ".join(words.get(option, option.__name__) for option in options)
 
 

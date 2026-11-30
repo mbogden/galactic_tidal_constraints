@@ -6,6 +6,10 @@ What SPAM's parameters and options actually do, worked out by reading the Fortra
 **Verified against JSPAM commit
 [`9b11eae`](https://github.com/mbogden/JSPAM/tree/9b11eae44be38204510ed6af4d5111b3f564446f)**
 (2026-11-17). If `pyproject.toml` pins a different commit, parts of this page may be out of date.
+`far_force`, `r_half1` and `r_half2` were added in
+[`4c99688`](https://github.com/mbogden/JSPAM/tree/4c99688680d7be53e29493db25e1a706925630dd) (2026-11-30),
+which leaves everything else on this page as it was: with those three at their defaults, SPAM's
+output is the same bit for bit.
 Routine names are given so they can be found again; line numbers drift, so only a few hard-coded
 constants link to their lines at that commit. The fork's edits to Wallin's Fortran are listed in its
 README, [Changes from the original](https://github.com/mbogden/JSPAM/tree/simr-branch#changes-from-the-original).
@@ -37,16 +41,18 @@ so internal radius = 10 × r. `r_scale`, `h_bulge` and `h_disk` are in internal 
 - **Only 14 of the 22 parameters do anything** in it: `epsilon1/2` and the six `rscale` values are
   never read. So a model in `sim` is 14 values, and `sim` appends fixed ones for SPAM.
   [More](#parameters-that-do-nothing)
-- **Every galaxy has the same size**, whatever its mass. `rout` only sets how far out particles are
-  placed. A unit galaxy for each galaxy is a possible future option.
+- **Every galaxy has the same size**, whatever its mass, unless `r_half1` or `r_half2` gives it a
+  half-mass radius. `rout` only sets how far out particles are placed. A unit galaxy (a shape) for each
+  galaxy is a possible future option. [More](#r_half1-r_half2-each-galaxys-size)
 - **Wallin's mass normalization makes the mass-model values change a galaxy's total mass.** `sim` uses
   `"total"` instead, so `mass1` and `mass2` are true totals. [More](#normalization-what-the-unit-galaxy-is-divided-by)
 - **`r_scale` doesn't resize the galaxy**: it scales the force outside it by (10 / `r_scale`)², like
   a hidden mass factor. [More](#r_scale-the-halos-core-radius-which-acts-as-a-strength)
-- **Dynamical friction only acts inside r = 2.** Wallin's `lnl` = 0.001 makes it nearly nothing;
-  `sim` uses 0.1.
+- **Dynamical friction only acts inside the primary's edge** (r = 2, unless `r_half1` moves it).
+  Wallin's `lnl` = 0.001 makes it nearly nothing; `sim` uses 0.1.
   [More](#lnl-dynamical-friction)
-- **The force stops falling at r = 10**, where the tables end.
+- **The force stops falling at r = 10**, where the tables end, unless `far_force` is
+  `"inverse_square"`. [More](#far_force-the-force-past-a-galaxys-edge)
 - **Wallin's disk heat drifts** every heated disk toward +x, +y, +z. `sim` centers it.
   [More](#heat1-heat2-heat_mode-random-motion-in-each-disk)
 - **Results are reliable up to about the first close pass** and the tails it makes.
@@ -92,9 +98,12 @@ the extended and point-mass potentials agree.
   has the same mass profile, in length, as the primary.
 - **The force stops falling at r = 10.** `df_index` caps at the last table row
   ([df_module.f90](https://github.com/mbogden/JSPAM/blob/9b11eae44be38204510ed6af4d5111b3f564446f/fortran/df_module.f90#L531-L533)), so beyond 10 SPAM units
-  the pull is constant (M/100) instead of falling as 1/r². This only matters for very wide orbits at
-  the start of a run. Inside r = 10, the force matches plain gravity from the enclosed mass to within
-  0.2%, except inside r = 0.05, where it's deliberately smoothed.
+  the pull is constant (M/100) instead of falling as 1/r². Inside r = 10, the force matches plain
+  gravity from the enclosed mass to within 0.2%, except inside r = 0.05, where it's deliberately
+  smoothed. A run starts before the last close pass, when the galaxies are far apart, so this reaches
+  more models than those that are wide now: of the 100 top-ranked Galaxy Zoo: Mergers models of each
+  of the 62 targets, 29% go past r = 10 during their run (measured 2026-11-30). The fix is
+  [`far_force`](#far_force-the-force-past-a-galaxys-edge).
 - **The halo, disk and bulge end at r = 2** (2 halo core radii): past it, the enclosed mass is constant
   and the density is 0.
 - **The disk is spherical in the potential,** and forces come from the nearest table row with no
@@ -165,6 +174,8 @@ was chosen (`normalization`, `heat_mode`, `start`) or a value changed (`lnl`).
 | `m_halo`, `m_bulge` | 5.8, 0.3333 | 5.8, 0.3333 |
 | `h_disk`, `h_bulge` | 1.0, 0.2 | 1.0, 0.2 |
 | `lnl` | 0.1 | 0.001 |
+| `far_force` | `"wallin"` | `"wallin"` |
+| `r_half1`, `r_half2` | none: the unit galaxy's own | none |
 | `heat1`, `heat2` | 0, 0 | 0, 0 |
 | `heat_mode` | `"centered"` | `"wallin"` |
 | `n1`, `n2` | 1000, 1000 | 1000, 1000 (`basic_run` with a model string; its built-in test collision uses 1000, 500) |
@@ -237,6 +248,32 @@ These shape the unit galaxy, so they change every force in the run.
   to TNG targets set a better default.
 - **Quirk:** the density table is 0 past r = 2, so friction only acts while the secondary is inside
   r = 2. For wide encounters `lnl` has no effect at all.
+
+#### `far_force`: the force past a galaxy's edge
+- **Code:** every table lookup goes through `df_force` (df_module.f90). `"wallin"`: the original, the
+  table capped at its last row. `"inverse_square"`: past the edge row (`edge_row`, r = 2 for the unit
+  galaxy), the edge's force times (edge / r)², at any distance.
+- **Physics:** all of a galaxy's mass is inside its edge, so beyond it the pull should be mass / r².
+  With `"wallin"` it is, up to r = 10, and then it stops falling. With `"inverse_square"` pull × r² is 1
+  (to 1 part in 10⁷, the table's own rounding) from the edge outward, and circular orbits started at
+  r = 12, 16 and 25 stay on their circle. Inside the edge nothing changes. Between the edge and r = 10
+  the two differ by at most 0.08%: the table steps row by row and the formula doesn't.
+- **Default:** `"wallin"` for now, so existing results don't move; to be revisited once TNG targets
+  have been run with both.
+
+#### `r_half1`, `r_half2`: each galaxy's size
+- **Code:** a galaxy's size is a scale s = `r_half` / the unit galaxy's half-mass radius
+  (`sim.half_mass_radius`, 0.468 by default, about 7 kpc). `df_force` reads the unit galaxy at r / s
+  and divides by s², and `df_friction` does the same for friction's tables (density ÷ s³, the squared
+  speed ÷ s). `None` is s = 1, the original. Giving either needs `far_force="inverse_square"`, so a
+  stretched table is never cut off at a distance that depends on its size.
+- **Physics:** the same profile stretched at the same total mass: M(<r) = M · m(r / s). Twice the
+  half-mass radius puts the edge at r = 4, with less mass inside any radius within it. Three things
+  follow each galaxy's size: its pull on everything, its own disk's starting speeds (circular orbits
+  in its force), and, for the primary, how far out friction acts (its edge). It is the one setting
+  that changes a galaxy's size; `r_scale` doesn't.
+- **Limits:** it's one number per galaxy: the halo, disk and bulge keep their shares and relative
+  scales. Friction's formula is unchanged (see `lnl`); only its reach and scaling follow the size.
 
 ### The start
 #### `start`, `start_pass`, `no_pass`: when the run starts
@@ -354,20 +391,20 @@ SPAM behaviors that may be wrong for our science, found while rebuilding `sim` (
 left unchanged in the code, and to be decided while fitting TNG targets. A change would be a physics
 option, with Wallin's behavior kept (`PLAN.md`, Physics fixes).
 
-- **Should the force keep falling past r = 10?** Past the tables' end (about 150 kpc), the pull is
-  constant instead of falling as 1/r². For a mass-1 galaxy, a·r² should stay 1, but it's 1.44 at
-  r = 12, 4.0 at r = 20 and 25 at r = 50 (measured 2026-11-17, `"total"` normalization). The orbit
-  between the centers feels `mass1 + mass2` times this (`diffq_nbi` adds both galaxies' pulls), and
-  disk particles use the same table lookup. Only separations beyond 10 are affected, mostly early in a
-  run on a wide orbit, where too much pull bends the orbit's history; Wallin's SDSS example is at
-  r = 18.9 now, so its pull at the end of a run is about 3.6× too strong. A fix: plain 1/r² beyond the
-  table. Details: [The extended potential](#the-extended-potential-what-we-run).
+- **Should `far_force` default to `"inverse_square"`?** Past the tables' end (about 150 kpc), Wallin's
+  pull is constant instead of falling as 1/r²: for a mass-1 galaxy, a·r² is 1.44 at r = 12, 4.0 at
+  r = 20 and 25 at r = 50. The orbit between the centers feels `mass1 + mass2` times this, and disk
+  particles use the same lookup. Wallin's SDSS example is at r = 18.9 now, so its pull at the end of a
+  run is about 3.6× too strong. The fix exists ([`far_force`](#far_force-the-force-past-a-galaxys-edge));
+  what's open is how much it changes results, and so `sim`'s default.
+- **What sizes should galaxies have?** [`r_half1` and `r_half2`](#r_half1-r_half2-each-galaxys-size)
+  can now set them, but nothing sets them yet: every galaxy is still 7 kpc at half mass by default,
+  whatever its mass. Values for TNG galaxies, and whether one number each is enough, are to be measured.
 - **Should `r_scale` be a size?** It doesn't resize the galaxy (it always ends at r = 2); it
   multiplies the force outside it by (10 / `r_scale`)², so it works as a strength knob that trades
   off against `mass1` and `mass2`. That matters wherever `r_scale` is read as "halo size": an
-  optimizer exploring it, or bounds taken from TNG50 halos. SPAM has no setting that changes the
-  galaxy's size, so a real size option would be new. Details:
-  [`r_scale`](#r_scale-the-halos-core-radius-which-acts-as-a-strength).
+  optimizer exploring it, or bounds taken from TNG50 halos. For a size, use `r_half1` and `r_half2`.
+  Details: [`r_scale`](#r_scale-the-halos-core-radius-which-acts-as-a-strength).
 
 Decided (2026-11-12): dynamical friction keeps its enclosed-mass density (`new_rho`, see
 [`lnl`](#lnl-dynamical-friction)), and runs from the old code aren't re-run; the bugs found there are

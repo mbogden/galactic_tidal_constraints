@@ -77,6 +77,10 @@ How these fit together is described in [docs/architecture.md](docs/architecture.
   available. `jspam`'s defaults reproduce the original program; `sim` chooses ours (disk heat,
   mass normalization, start time, dynamical friction). Each default and why:
   [docs/spam_physics.md](docs/spam_physics.md#the-settings-we-expose-simulatorconfig).
+- **Galaxy sizes and the far force (2026-11-30):** a galaxy's size is its half-mass radius (`r_half1`,
+  `r_half2`), a `SimulatorConfig` setting for now, not a model value. `far_force` stays `"wallin"`
+  until TNG targets have been run with both. How they work:
+  [docs/spam_physics.md](docs/spam_physics.md#far_force-the-force-past-a-galaxys-edge).
 
 ## Configuration
 One config tree for everything that can change a result, plus a few runtime flags. Sections, checks
