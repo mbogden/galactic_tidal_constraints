@@ -100,6 +100,7 @@ and `tng_tour.ipynb` for reading the TNG target table and target archives (it ne
 | [modules/metrics.md](docs/modules/metrics.md) | How the Metrics stage works: the metrics table, input kinds, weights, each method, the composite |
 | [modules/derived.md](docs/modules/derived.md) | Derived arrays: arrays made from other arrays, for metrics to use as data or weights |
 | [modules/tng.md](docs/modules/tng.md) | The TNG module: reading the target table and archives, measuring a galaxy, the box edge, unit conversions |
+| [modules/gzm.md](docs/modules/gzm.md) | Galaxy Zoo: Mergers: downloading the 62 targets' models and human scores, choosing evenly scored sets as `simr` inputs |
 | [guides/running_spam.md](docs/guides/running_spam.md) | Compile and run SPAM itself, from Python or as the Fortran program |
 | [guides/running_on_babbage.md](docs/guides/running_on_babbage.md) | Set up an experiment and run `simr` on Babbage |
 | [guides/docker_image.md](docs/guides/docker_image.md) | Run in the project's image (copies, working in place, notebooks, saving data, Apptainer), check it, and make a new tag |

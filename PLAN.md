@@ -61,6 +61,9 @@ How these fit together is described in [docs/architecture.md](docs/architecture.
   input, the target).
 - **Applications** live in the repo. Each owns its run's tables and final fitness scores, and chooses how to
   parallelize.
+- **Galaxy Zoo: Mergers** (GZM-1, decided 2026-11-24): a `gzm` module rebuilds the project's 62 targets'
+  models and human scores from its website, as a fixed test set for metrics. Data goes outside the repo.
+  [docs/modules/gzm.md](docs/modules/gzm.md).
 - **Composite scores** (MDRN-4 step 5): `simr` returns one composite per model, a weighted mean of
   the scalar metrics, when the config has a `composite` section (the weights). The math is one
   function in the metrics module (`metrics.composite`), so applications can also compute composites
@@ -281,6 +284,7 @@ how-to guides.
 | `docs/modules/metrics.md` | The Metrics stage: the method registry, input kinds, each method | Exists |
 | `docs/modules/derived.md` | The Derived stage: derived or metric, the registry, each method | Exists (the methods; not yet in `simr`) |
 | `docs/modules/tng.md` | The TNG readers: the target table and a target archive, and what their stored values are | Exists |
+| `docs/modules/gzm.md` | The Galaxy Zoo: Mergers module: downloading the models, choosing sets to simulate | Exists |
 | `docs/modules/<module>.md` | The same for each later module | With the module or after it |
 | `docs/guides/running_spam.md` | Compile and run SPAM itself, from Python or as the Fortran program | Exists |
 | `docs/guides/running_on_babbage.md` | A how-to for setting up an experiment and launching runs on Babbage | Exists (CPU only) |
