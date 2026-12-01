@@ -837,47 +837,57 @@ def _run(models: np.ndarray, parts: tuple, external_arrays: dict, external_recor
     errors = {stage: np.full(shape, None, dtype=object) for stage, shape in shapes.items()}
 
     made_from = _derived_made_from(derived_entries, external_records)
-    # One task per model; rows holding the same model (one id) share a task, so no two tasks write one folder.
+    # Rows holding the same model (one id) share their tasks. A run that saves something in a model's folder
+    # gets one task per model, with every simulator entry, so no two tasks write one folder. A run that
+    # saves nothing there gets one task per simulation, so one model's entries spread over the workers too.
     groups: dict = {}
     for m in range(len(models)):
         groups.setdefault(ids[m] if ids[m] is not None else m, []).append(m)
-    rows = list(groups.values())
+    everything = list(range(len(configs)))
+    split = not any(_stage(name) in ("sim", "img") or levels.get(name) in ("sim", "img") for name in saved)
+    work = [(r, numbers) for r in groups.values() for numbers in ([[s] for s in everything] if split else [everything])]
     tasks = [
-        _ModelTask(row=r[0], model_id=ids[r[0]], params=models[r[0]], configs=configs,
-                   image_configs=image_configs, returned=returned, saved=saved,
+        _ModelTask(row=r[0], model_id=ids[r[0]], params=models[r[0]], configs=[configs[s] for s in numbers],
+                   numbers=numbers, image_configs=image_configs, returned=returned, saved=saved,
                    sim_metric_configs=sim_entries, img_metric_configs=img_entries,
                    derived_configs=derived_entries, externals=external_arrays,
                    derived_made_from=made_from,
                    folder=root / f"model_{ids[r[0]]}" if root is not None else None, versions=versions)
-        for r in rows
+        for r, numbers in work
     ]
     last_write = time.monotonic()
     done = 0
     try:
-        for task_rows, outcome in zip(rows, map(_run_model, tasks)):
+        for (task_rows, numbers), outcome in zip(work, map(_run_model, tasks)):
             for m in task_rows:
                 for item in returned:
                     if levels.get(item) == "run":
                         continue  # already whole: the same array for every model
                     for index, value in np.ndenumerate(outcome["data"][item]):
-                        data[item][(m, *index)] = value  # cell by cell: numpy would try to merge equal-shape arrays
+                        # cell by cell: numpy would try to merge equal-shape arrays
+                        data[item][(m, numbers[index[0]], *index[1:])] = value
                 for stage in metric_values:
-                    metric_values[stage][m] = outcome["metrics"][stage]
+                    metric_values[stage][m, numbers] = outcome["metrics"][stage]
                 for stage in shapes:
-                    status[stage][m] = outcome["status"][stage]
-                    seconds[stage][m] = outcome["seconds"][stage]
-                    errors[stage][m] = outcome["errors"][stage]
+                    status[stage][m, numbers] = outcome["status"][stage]
+                    seconds[stage][m, numbers] = outcome["seconds"][stage]
+                    errors[stage][m, numbers] = outcome["errors"][stage]
             done += 1
             if catalog is not None and time.monotonic() - last_write >= CATALOG_WRITE_SECONDS:
                 _record_status(catalog_file, catalog, run_record, status, seconds, errors, metric_values)
                 last_write = time.monotonic()
     except BrokenExecutor as error:  # a worker died: nothing more can come back from the pool
-        unfinished = [ids[r[0]] if ids[r[0]] is not None else r[0] for r in rows[done:]]
-        logger.error("a worker died (%s); %d of %d models unfinished: %s", error, len(unfinished), len(rows),
+        unfinished = [ids[r[0]] if ids[r[0]] is not None else r[0] for r, _ in work[done:]]
+        what = "models"
+        if split:  # each task is one simulation: name the model and the simulator entry
+            unfinished = [f"{model} {simulation_name(numbers[0])}"
+                          for model, (_, numbers) in zip(unfinished, work[done:])]
+            what = "simulations"
+        logger.error("a worker died (%s); %d of %d %s unfinished: %s", error, len(unfinished), len(work), what,
                      unfinished)
         if catalog is not None:
             _record_status(catalog_file, catalog, run_record, status, seconds, errors, metric_values)
-        raise SimrRunError(f"a worker died with {len(unfinished)} models unfinished; rerun to resume") from error
+        raise SimrRunError(f"a worker died with {len(unfinished)} {what} unfinished; rerun to resume") from error
 
     counts = {word: int((status["sim"] == word).sum()) for word in ("ran", "reused", "failed", "empty")}
     logger.info("simr: %d simulations: %d ran, %d reused, %d failed, %d empty (nothing requested)",
@@ -1036,12 +1046,14 @@ def _stage(name: str) -> str:
 
 @dataclass
 class _ModelTask:
-    """One model's work, as plain data, so it can be sent to any worker process."""
+    """One model's work, as plain data, so it can be sent to any worker process: every simulator entry of
+    the model, or just one of them when the run saves nothing in the model's folder (`_run`)."""
 
     row: int  # the first row of `models` holding this model (for log messages)
     model_id: str | None
     params: np.ndarray
     configs: list[SimulatorConfig]
+    numbers: list[int]  # each config's place in the request's simulator entries: its name ("sim_03") and log lines
     image_configs: list[ImageConfig]
     returned: list[str]
     saved: list[str]
@@ -1055,13 +1067,14 @@ class _ModelTask:
 
 
 def _run_model(task: _ModelTask) -> dict:
-    """Every simulator entry of one model, then every image entry of each simulation: load what's saved,
-    compute the rest, save what's asked for, and catch each simulation's and image's failure. Touches only
-    this model's folder, never the catalog.
+    """The task's simulator entries of one model (all of them, or one), then every image entry of each
+    simulation: load what's saved, compute the rest, save what's asked for, and catch each simulation's and
+    image's failure. Touches only this model's folder, never the catalog.
 
     Returns {"data": {item: array of values}, "metrics", "status", "seconds", "errors": {stage: array}},
     each array shaped [simulator] for "sim", [simulator, image] for "img", and with an [entry] axis after
-    those for "sim_metrics" and "img_metrics".
+    those for "sim_metrics" and "img_metrics". The simulator axis follows the task's own list of entries;
+    `task.numbers` says which of the request's entries each one is.
     """
     shapes = {
         "sim": (len(task.configs),),
@@ -1107,7 +1120,8 @@ def _run_model(task: _ModelTask) -> dict:
         for i, image_config in enumerate(task.image_configs)
     ]
     for s, config in enumerate(task.configs):
-        name = simulation_name(s)
+        number = task.numbers[s]  # its place in the request; `s` only indexes this task's own arrays
+        name = simulation_name(number)
         start = time.perf_counter()
         stored, new = _saved_data(folder, record, name, config) if record is not None else ({}, True)
         # Images count as saved only under a saved simulation with this config, and an image entry with its config
@@ -1132,7 +1146,7 @@ def _run_model(task: _ModelTask) -> dict:
         try:
             values, computed = _simulate(task.params, config, wanted, to_save, stored or {})
         except Exception as error:  # a failed simulation: recorded, and the run moves on
-            logger.exception("model %d (id %s) on simulator %d failed", task.row, task.model_id, s)
+            logger.exception("model %d (id %s) on simulator %d failed", task.row, task.model_id, number)
             outcome["status"]["sim"][s] = "failed"
             outcome["errors"]["sim"][s] = f"{type(error).__name__}: {error}"
             outcome["seconds"]["sim"][s] = time.perf_counter() - start
@@ -1155,7 +1169,7 @@ def _run_model(task: _ModelTask) -> dict:
         # and reaches only what uses it
         sim_made, sim_failed = {}, {}
         for entry in sim_derived:
-            _derive(task, entry, (externals, sim_made, values), sim_made, sim_failed, f"simulator {s}")
+            _derive(task, entry, (externals, sim_made, values), sim_made, sim_failed, f"simulator {number}")
         for item in task.returned:
             if levels.get(item) == "sim":
                 outcome["data"][item][s] = sim_made.get(item)
@@ -1166,7 +1180,7 @@ def _run_model(task: _ModelTask) -> dict:
                                   sim_made[f"drv.{entry['name']}"])
         for k, entry in enumerate(task.sim_metric_configs):
             _run_metric(task, entry, (externals, sim_made, values), sim_failed,
-                        outcome, "sim_metrics", (s, k), f"simulator {s}, sim_metrics[{k}]")
+                        outcome, "sim_metrics", (s, k), f"simulator {number}, sim_metrics[{k}]")
         for i, image_config in enumerate(task.image_configs):
             if not image_items:
                 outcome["status"]["img"][s, i] = "empty"
@@ -1182,7 +1196,7 @@ def _run_model(task: _ModelTask) -> dict:
                         made[item] = IMAGE_DATA[item][1](values, task.params, config, image_config)
                         image_computed = True
             except Exception as error:  # a failed image: recorded, nothing saved, and the run moves on
-                logger.exception("model %d (id %s), simulator %d, image %d failed", task.row, task.model_id, s, i)
+                logger.exception("model %d (id %s), simulator %d, image %d failed", task.row, task.model_id, number, i)
                 outcome["status"]["img"][s, i] = "failed"
                 outcome["errors"]["img"][s, i] = f"{type(error).__name__}: {error}"
                 outcome["seconds"]["img"][s, i] = time.perf_counter() - start
@@ -1199,7 +1213,7 @@ def _run_model(task: _ModelTask) -> dict:
             img_made, img_failed = {}, dict(sim_failed)
             sources = (externals, img_made, sim_made, made, values)
             for entry in img_derived:
-                _derive(task, entry, sources, img_made, img_failed, f"simulator {s}, image {i}")
+                _derive(task, entry, sources, img_made, img_failed, f"simulator {number}, image {i}")
             for item in task.returned:
                 if levels.get(item) == "img":
                     outcome["data"][item][s, i] = img_made.get(item)
@@ -1212,7 +1226,7 @@ def _run_model(task: _ModelTask) -> dict:
                                       image_name(i), img_made[f"drv.{entry['name']}"])
             for k, entry in enumerate(task.img_metric_configs):
                 _run_metric(task, entry, sources, img_failed, outcome, "img_metrics", (s, i, k),
-                            f"simulator {s}, image {i}, img_metrics[{k}]")
+                            f"simulator {number}, image {i}, img_metrics[{k}]")
     return outcome
 
 
