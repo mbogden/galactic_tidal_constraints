@@ -90,7 +90,8 @@ The defaults differ from Wallin's only in `heat_mode`, `lnl`, `normalization` an
 - **Snapshots** (`simulate_snapshots`): one particle array per moment, stacked along a new first axis.
   `times` are SPAM times in increasing order, from the run's start (`get_timing`'s `"t_start"`) up to
   30; each is moved to the nearest step. 0 is a full run's end, and times after 0 are the future, where
-  SPAM deserves less trust. `simr` doesn't use it: it is for looking at one model's run.
+  SPAM deserves less trust. In `simr` it is `sim.snapshots` and `sim.snapshot_times`
+  ([simr.md](simr.md#snapshots-of-one-run)).
 - **Orbits** (`simulate_orbit`, `search_orbit`): columns `x, y, z, vx, vy, vz, t`, for the secondary's
   center; the primary stays at the origin. `simulate_orbit` runs forward from the start;
   `search_orbit` runs backward from now (row 0 is the model as given).

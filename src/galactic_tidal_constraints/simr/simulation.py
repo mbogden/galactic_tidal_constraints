@@ -39,6 +39,10 @@ UNUSED_PARAMS = (0.3, 0.3, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0)
 # (SPAM's own lead, from getTStart).
 LEAD_FACTOR = 10.0
 
+# The latest moment `simulate_snapshots` can be asked for, in SPAM time: as far past now as the start-time
+# search looks back.
+SNAPSHOTS_UNTIL = jspam.SEARCH_WINDOW
+
 
 @dataclass(frozen=True)
 class SimulatorConfig:

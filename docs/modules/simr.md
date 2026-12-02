@@ -44,6 +44,7 @@ request = {
 | `run.max_hours` | `4.0` | The longest the run's simulations may take, in hours of wall time, at the worst case and over all its workers; `null`: no cap. A run that could take longer stops before anything is computed (see Planning a run) |
 | `simulator` | one `SimulatorConfig()` | A dict (keys are `SimulatorConfig` fields) or a `SimulatorConfig`, or a list of them |
 | `image` | one `ImageConfig()` | A dict (keys are `ImageConfig` fields) or an `ImageConfig`, or a list of them. Centers are lists in JSON (`[column, row]`). See [image_creator.md](image_creator.md) |
+| `snapshots` | none | `{"times": [...]}`: the moments `sim.snapshots` and `sim.snapshot_times` hold (see Snapshots of one run) |
 | `derived` | none | Named entries, in order: arrays made from other arrays, which metrics name as `drv.<name>`. See [derived.md](derived.md) and [configuration.md](../configuration.md#derived-entries) |
 | `sim_metrics` | none | Metric entries whose inputs are `sim.*` items: one dict or a list ([] is also none). See [metrics.md](metrics.md) and [configuration.md](../configuration.md#metric-entries) |
 | `img_metrics` | none | Metric entries with at least one `img.*` input, likewise |
@@ -70,6 +71,10 @@ The Simulator stage can hand back:
 | `sim.orbit` | `sim.simulate_orbit`: the secondary's center at every step, `(n_steps + 1, 7)` |
 | `sim.search_orbit` | `sim.search_orbit`: the secondary's center from now back to t = −30, the path every run's start lies on, `(about 30001, 7)` |
 | `sim.timing` | the dict from `sim.get_timing` (start time, steps, which pass) |
+| `sim.snapshots` | `sim.simulate_snapshots`: every particle at each of the request's snapshot times, from one run, `(T, n1 + n2 + 1, 6)` |
+| `sim.snapshot_times` | SPAM's own time at each of those moments, `(T,)` |
+
+The last two need the request's `snapshots` section (see Snapshots of one run).
 
 The Image Creator stage can hand back (`simr.IMAGE_DATA`; each made with `img.create_image`, from the
 simulation's own particles and that simulator's `n1` and `n2`):
@@ -97,6 +102,35 @@ itself.
 particles. An image needs the `sim` items it's made from, so `simr` computes them (or loads them, if
 saved) even when they aren't returned or saved. Simulated arrays are converted to `float32` as soon
 as a simulation is done; everything after expects `float32`.
+
+### Snapshots of one run
+`sim.snapshots` looks at one run of a model at several moments, instead of only its end:
+
+```python
+request = {
+    "run": {"return": ["sim.snapshots", "sim.snapshot_times"]},
+    "snapshots": {"times": [-2.0, -1.0, 0.0, 1.5]},
+}
+result = simr.run(models, request)
+result.data["sim.snapshots"][12, 1]        # (4, n1 + n2 + 1, 6): model 12's particles at the four moments
+result.data["sim.snapshot_times"][12, 1]   # (4,): SPAM's own time at each
+```
+
+- **`snapshots.times`** are SPAM times (now = 0): finite numbers in increasing order, none after 30.
+  0 is a full run's end, and times after 0 are the future, where SPAM deserves less trust
+  ([simulation.md](simulation.md#arrays)).
+- **One list for the whole run:** every model and simulator entry is looked at at the same times, so
+  every stack has the same number of moments. To place moments relative to each model's pass, find the
+  pass first (`sim.orbit` or `sim.timing`, which run no particles) and run the models that share a list
+  together.
+- **A time before a simulation's start fails that simulation** (status `"failed"`, with the start in the
+  error), like any other error in it. A fixed `start` in the simulator entry gives every model the same
+  start.
+- **`sim.snapshot_times`** differ from the times asked for by the move to a step (0.001 apart); the one
+  for 0 is 1 to 2 steps past 0, as a full run's end is. Asked for alone, it costs no particle run.
+- **Cost:** a snapshot run is one more run beside `sim.particles`'s, from the start to the last time.
+  `simr.plan` and both caps count it.
+- **Not a metric or derived input yet:** naming a snapshot item in an entry is a config error.
 
 ### Seeds
 The seed is part of each simulator entry (`SimulatorConfig.seed`, 0 by default), and `simr` uses it
@@ -495,6 +529,9 @@ each entry's full config, plus `files` pointing to what's on disk.
 - Saving only images still records their simulation (config, timing, code, `"files": {}`), so it's
   clear what made them.
 - `timing` is always recorded (it's small); `sim.timing` has no `.npy`.
+- A simulation with a saved snapshot item also records the times asked for:
+  `"snapshots": {"times": [-2.0, -1.0, 0.0, 1.5]}`, beside `files` (`simulations/sim_00_snapshots.npy`,
+  `simulations/sim_00_snapshot_times.npy`).
 - `code` is the code the simulation was made with: each repo's commit, and whether it had
   uncommitted changes. For this repo only changes to `src/`, `pyproject.toml` and `uv.lock` count;
   `jspam`'s commit comes from its install record (`sim.jspam_version()`).
@@ -513,6 +550,9 @@ same config** counts as already saved:
 - arrays it's missing (e.g. `sim.unperturbed` asked for later) are computed and added.
 
 A saved simulation with a different config is neither used nor changed, and a warning is logged.
+The same holds for its snapshot items when they were saved at other times than this run's
+`snapshots.times`: they're neither used nor replaced (a warning is logged), while the simulation's
+other arrays are still reused. Save other times in another output folder.
 Code versions are recorded but not compared; higher-level code can check them.
 
 Images work the same way. A saved image is reused when **both** its image entry's config and its

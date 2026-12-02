@@ -30,6 +30,7 @@
     "blur_truncate": 4.0,
     "brightness": "log"
   },
+  "snapshots": null,
   "derived": [],
   "sim_metrics": [],
   "img_metrics": [],

@@ -47,6 +47,17 @@ The request holds only the name; the array takes the input kind of the place it'
 metric uses is loaded once and checked before anything is simulated (see `run`). Every input name has a
 prefix that says where it comes from: sim., img., drv. (a derived entry) or ext.
 
+A `snapshots` section gives the times one run of each model is looked at, in SPAM time (now = 0, increasing,
+at most 30):
+
+    request = {"run": {"return": ["sim.snapshots", "sim.snapshot_times"]},
+               "snapshots": {"times": [-2.0, -1.0, 0.0, 1.5]}}
+    result.data["sim.snapshots"][12, 1]        # (4, n1 + n2 + 1, 6): model 12's particles at the four moments
+    result.data["sim.snapshot_times"][12, 1]   # (4,): SPAM's own time at each (each time is moved to a step)
+
+The same times are used for every model and simulator entry. A time before a simulation's start fails that
+simulation, like any other error in it. Metric and derived entries can't take the snapshot items yet.
+
 With an output (`run(..., output=...)`), every run is recorded in a catalog, whether or not it saves data.
 The output is a folder or a `.json` file, told apart by name:
 
@@ -114,7 +125,7 @@ import time
 import types
 import typing
 from concurrent.futures import BrokenExecutor
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -150,6 +161,18 @@ def _timing(params, config):
     return sim.get_timing(params, config)
 
 
+def _snapshots(params, config, times):
+    """One run looked at `times`: the particles at each moment, and SPAM's own time at each."""
+    particles, snapshot_times = sim.simulate_snapshots(params, times, config)
+    return particles.astype(np.float32), snapshot_times.astype(np.float32)
+
+
+def _snapshot_times(params, config, times):
+    """SPAM's own time at each of `times`, without the particles: they don't change when a moment falls,
+    so the run is made with one particle per disk."""
+    return sim.simulate_snapshots(params, times, replace(config, n1=1, n2=1))[1].astype(np.float32)
+
+
 # The data the Simulator stage can hand back, by name. Each is indexed [model, simulator].
 #   sim.particles:    every particle at the end of the run, (n1 + n2 + 1, 6), float32
 #   sim.unperturbed:  the same disks placed at today's centers with no steps, (n1 + n2 + 1, 6), float32
@@ -157,13 +180,22 @@ def _timing(params, config):
 #   sim.search_orbit: the secondary's center from now back to t = -30, the path every run's start lies
 #                     on, (about 30001, 7), float32
 #   sim.timing:       the dict from `sim.get_timing` (start time, steps, which pass)
+#   sim.snapshots:      every particle at each of the request's snapshot times, from one run,
+#                       (T, n1 + n2 + 1, 6), float32
+#   sim.snapshot_times: SPAM's own time at each of those moments, (T,), float32
+# The two snapshot items also take the request's times (the `snapshots` section), and one run gives both
+# (`_simulate`).
 SIM_DATA = {
     "sim.particles": _particles,
     "sim.unperturbed": _unperturbed,
     "sim.orbit": _orbit,
     "sim.search_orbit": _search_orbit,
     "sim.timing": _timing,
+    "sim.snapshots": _snapshots,
+    "sim.snapshot_times": _snapshot_times,
 }
+# The items made from the request's `snapshots` section: one run of a model, looked at several times.
+SNAPSHOT_DATA = ("sim.snapshots", "sim.snapshot_times")
 
 
 def _model_image(values, params, sim_config, image_config):
@@ -187,7 +219,8 @@ IMAGE_DATA = {
 # While a run collects results, its statuses are written to the catalog at most this often (and at the end).
 CATALOG_WRITE_SECONDS = 60.0
 
-REQUEST_KEYS = ("run", "simulator", "image", "derived", "sim_metrics", "img_metrics", "composite")
+REQUEST_KEYS = ("run", "simulator", "image", "snapshots", "derived", "sim_metrics", "img_metrics", "composite")
+SNAPSHOT_KEYS = ("times",)
 COMPOSITE_KEYS = ("sim_weights", "img_weights")
 DERIVED_ENTRY_KEYS = ("name", "method", "inputs", "params")
 # What simr records in a filled-in derived entry (`SimrResult.config`, the catalog). A request may hold them,
@@ -217,9 +250,11 @@ FALLBACK_MAX_RETURN_GB = 1.0  # for "auto" where the machine's memory can't be r
 # could take longer is stopped before anything is computed.
 DEFAULT_MAX_HOURS = 4.0
 METRIC_ENTRY_KEYS = ("method", "inputs", "select", "params")
+SNAPSHOTS_LATER = "snapshots can only be returned and saved for now"
 
 # The input kind (metrics.INPUT_KINDS) each simulator item satisfies as a metric input; img.* items are
-# all "image", and sim.timing (a dict) is no metric input at all.
+# all "image", and sim.timing (a dict) is no metric input at all. Nor are the snapshot items, yet: a stack
+# of moments will get input kinds of its own with the first metric that reads one.
 SIM_INPUT_KINDS = {
     "sim.orbit": "orbit",
     "sim.search_orbit": "orbit",
@@ -264,7 +299,7 @@ class SimrResult:
             loaded from, or "memory"; "shape"; "hash": `array_hash` of its data as the metrics saw it}`.
             Empty when no metric uses one. The same dict goes in the catalog's run record.
         config: the whole request with every default filled in, as plain (JSON-ready) data: "run"
-            (return and save), "simulator" and "image" (every field of each entry), "derived",
+            (return and save), "simulator" and "image" (every field of each entry), "snapshots", "derived",
             "sim_metrics" and "img_metrics" (the filled-in entries), and "composite" (the filled-in
             weights, or None). Exactly what the catalog's run record holds (pairs such as image
             centers are lists), and its own copy, so a run without an output still says what ran;
@@ -334,6 +369,9 @@ def run(models: np.ndarray, request: dict, output: str | Path | None = None, map
                 pattern (see `SimulatorConfig.seed`).
             image (default one `ImageConfig()`): a dict or `ImageConfig`, or a list of them. Every
                 simulation gets every image entry. Centers can be given as lists ([column, row]).
+            snapshots (default none; null also means none): `{"times": [...]}`, the moments
+                "sim.snapshots" and "sim.snapshot_times" hold, in SPAM time (now = 0): finite numbers in
+                increasing order, none after 30. Naming either item without it is a ValueError.
             sim_metrics, img_metrics (default none): metric entries, each a dict `{"method", "inputs",
                 "select" (optional), "params" (optional)}` (see the module docstring and
                 `metrics.METHODS`). One entry or a list; an empty list is allowed and means none.
@@ -378,7 +416,7 @@ def run(models: np.ndarray, request: dict, output: str | Path | None = None, map
 
     A run with an output adds a record to the catalog's "runs" when it starts and completes it when it ends:
     "started", "finished" (None if the run never got there), "code", "run" (its return and save lists),
-    "simulator" and "image" (the full configs), "sim_metrics" and "img_metrics" (the filled-in entries),
+    "simulator" and "image" (the full configs), "snapshots" (its times, or None), "sim_metrics" and "img_metrics" (the filled-in entries),
     "composite" (the filled-in weights, or None), "externals" (each used external's source, shape and hash, as in the result),
     "files" (each once-per-run array run.save named -> its file, relative to the output folder),
     "model_ids" (row m's model id), and at the end "status", "seconds" and "errors" (as in the result, as
@@ -504,6 +542,9 @@ def plan(models: np.ndarray, request: dict, externals: dict | None = None,
             and images. "upper_bound" is True where an orbit is counted, at the longest an orbit can
             be (`ORBIT_ROWS_AT_MOST` rows, about 840 KB): its real length depends on each model's
             start. "sim.timing" and the metric values are a few numbers each and count as 0.
+        "snapshot_times": the request's snapshot times, or None with no `snapshots` section. A
+            snapshot run is counted in the sizes (exactly) and in the time, as one more run from the
+            start to its last time.
         "time": None, or with `time` given, the estimate (see `_time_estimate`): "core_seconds",
             "wall_seconds" (over `workers`), "steps" ("worst" or "exact"), "particle_steps", "speed"
             and "no_start" (with "exact": simulations whose start couldn't be found; they'd fail).
@@ -612,18 +653,28 @@ def _particle_steps(models: np.ndarray, configs: list, planned: dict, steps: str
     run's steps at the worst case ("worst") or from its real start ("exact"); and, with "exact", how
     many simulations have no start to find (they'd fail, and cost nothing)."""
     particle_steps, no_start = 0, 0
-    if planned["simulations"] and "sim.particles" in planned["sim_items"]:  # sim.unperturbed takes no steps
+    full = "sim.particles" in planned["sim_items"]  # sim.unperturbed takes no steps
+    # A snapshot run is one more run, from the start to its last time (sim.snapshot_times alone runs
+    # one particle per disk, which counts as nothing)
+    last = planned["snapshot_times"][-1] if "sim.snapshots" in planned["sim_items"] else None
+    if planned["simulations"] and (full or last is not None):
         for config in configs:
             particles = config.n1 + config.n2 + 1
             if steps == "worst":  # the same for every model
                 count = STEPS_AT_MOST if isinstance(config.start, str) else round(-config.start / TIME_STEP)
-                particle_steps += particles * count * len(models)
+                runs = count * full + (0 if last is None else max(0, count + round(last / TIME_STEP)))
+                particle_steps += particles * runs * len(models)
                 continue
             for params in models:
                 try:
-                    particle_steps += particles * sim.get_timing(params, config)["n_steps"]
+                    timing = sim.get_timing(params, config)
                 except Exception:  # no start to be found
                     no_start += 1
+                    continue
+                runs = timing["n_steps"] * full
+                if last is not None:
+                    runs += max(0, round((last - timing["t_start"]) / TIME_STEP))
+                particle_steps += particles * runs
     return particle_steps, no_start
 
 
@@ -639,7 +690,7 @@ def _plan(models: np.ndarray, parts: tuple, arrays: dict, records: dict, hashes:
     """`plan`, once `_prepare` has checked everything: the counts and sizes. `run` uses it too, for the cap
     on returned data."""
     (returned, saved, configs, image_configs, sim_entries, img_entries, derived_entries, composite_weights,
-     max_return_gb, max_hours) = parts
+     max_return_gb, max_hours, snapshot_times) = parts
     made = {f"drv.{entry['name']}": entry for entry in derived_entries}
     by_level = {level: [entry for entry in derived_entries if entry["level"] == level] for level in DERIVED_LEVELS}
     # What a model's task computes, as `_run_model` works it out
@@ -662,6 +713,10 @@ def _plan(models: np.ndarray, parts: tuple, arrays: dict, records: dict, hashes:
         particles = config.n1 + config.n2 + 1
         if name in ("sim.particles", "sim.unperturbed"):
             return particles * 6 * FLOAT32_BYTES, False
+        if name == "sim.snapshots":
+            return len(snapshot_times) * particles * 6 * FLOAT32_BYTES, False
+        if name == "sim.snapshot_times":
+            return len(snapshot_times) * FLOAT32_BYTES, False
         if name in ("sim.orbit", "sim.search_orbit"):
             return ORBIT_ROWS_AT_MOST * 7 * FLOAT32_BYTES, True
         if name in IMAGE_DATA:
@@ -721,6 +776,7 @@ def _plan(models: np.ndarray, parts: tuple, arrays: dict, records: dict, hashes:
         "max_return_gb": max_return_gb,
         "available_memory_gb": None if memory is None else memory / 2**30,
         "max_hours": max_hours,
+        "snapshot_times": snapshot_times,
         "time": None,
     }
 
@@ -787,7 +843,7 @@ def _run(models: np.ndarray, parts: tuple, external_arrays: dict, external_recor
     `external_records` its `{"source", "shape", "hash"}`; `for_the_run` the derived arrays computed once
     for the run, by "drv.<name>"; `to_save` the once-per-run arrays run.save names (`_run_arrays_to_save`)."""
     (returned, saved, configs, image_configs, sim_entries, img_entries, derived_entries, composite_weights,
-     max_return_gb, max_hours) = parts
+     max_return_gb, max_hours, snapshot_times) = parts
     catalog_file, root = output_paths(output) if output is not None else (None, None)
     _save_needs_a_folder(saved, output)
     catalog = _open_catalog(catalog_file) if catalog_file is not None else None
@@ -799,6 +855,7 @@ def _run(models: np.ndarray, parts: tuple, external_arrays: dict, external_recor
         "run": {"return": returned, "save": saved, "max_return_gb": max_return_gb, "max_hours": max_hours},
         "simulator": [_json_ready(asdict(config)) for config in configs],
         "image": [_json_ready(asdict(config)) for config in image_configs],
+        "snapshots": None if snapshot_times is None else {"times": snapshot_times},
         "derived": derived_entries,
         "sim_metrics": sim_entries,
         "img_metrics": img_entries,
@@ -851,7 +908,7 @@ def _run(models: np.ndarray, parts: tuple, external_arrays: dict, external_recor
                    numbers=numbers, image_configs=image_configs, returned=returned, saved=saved,
                    sim_metric_configs=sim_entries, img_metric_configs=img_entries,
                    derived_configs=derived_entries, externals=external_arrays,
-                   derived_made_from=made_from,
+                   derived_made_from=made_from, snapshot_times=snapshot_times,
                    folder=root / f"model_{ids[r[0]]}" if root is not None else None, versions=versions)
         for r, numbers in work
     ]
@@ -1062,6 +1119,7 @@ class _ModelTask:
     derived_configs: list[dict]  # every derived entry, in order; those with level "sim" or "img" are computed here
     externals: dict  # the externals the metrics use, by key: the array, or (in a pool) the path to map it from
     derived_made_from: dict  # per derived entry name: what it was made from (`_derived_made_from`), for model.json
+    snapshot_times: list[float] | None  # the request's snapshot times, for the snapshot items
     folder: Path | None  # the model's folder, when the output is a folder
     versions: dict | None
 
@@ -1123,7 +1181,8 @@ def _run_model(task: _ModelTask) -> dict:
         number = task.numbers[s]  # its place in the request; `s` only indexes this task's own arrays
         name = simulation_name(number)
         start = time.perf_counter()
-        stored, new = _saved_data(folder, record, name, config) if record is not None else ({}, True)
+        stored, new, snapshots_usable = (_saved_data(folder, record, name, config, task.snapshot_times)
+                                         if record is not None else ({}, True, True))
         # Images count as saved only under a saved simulation with this config, and an image entry with its config
         usable = [stored is not None and not new and entry is not None for entry in image_entries]
         stored_images = [
@@ -1140,11 +1199,13 @@ def _run_model(task: _ModelTask) -> dict:
             + [need for saved in stored_images for item in image_items if item not in saved
                for need in IMAGE_DATA[item][0]]
         ))
-        to_save = [] if stored is None else [item for item in sim_saved if item not in stored]
+        # Snapshots saved at other times are left alone: not used, and nothing is saved beside them
+        to_save = [] if stored is None else [item for item in sim_saved if item not in stored
+                                             and (snapshots_usable or item not in SNAPSHOT_DATA)]
         if new and (sim_saved or any(image_to_save) or sim_derived_saved or img_derived_saved):
             to_save.append("sim.timing")  # every saved simulation records its timing in model.json
         try:
-            values, computed = _simulate(task.params, config, wanted, to_save, stored or {})
+            values, computed = _simulate(task.params, config, wanted, to_save, stored or {}, task.snapshot_times)
         except Exception as error:  # a failed simulation: recorded, and the run moves on
             logger.exception("model %d (id %s) on simulator %d failed", task.row, task.model_id, number)
             outcome["status"]["sim"][s] = "failed"
@@ -1158,7 +1219,8 @@ def _run_model(task: _ModelTask) -> dict:
             outcome["data"][item][s] = values[item]
         if to_save:  # errors while writing aren't caught: they stop the run
             arrays = {item: values[item] for item in to_save if item != "sim.timing"}
-            _save_simulation(folder, record, name, config, arrays, values.get("sim.timing"), task.versions)
+            _save_simulation(folder, record, name, config, arrays, values.get("sim.timing"), task.versions,
+                             task.snapshot_times)
         if not sim_returned and not sim_saved and not image_items and not task.sim_metric_configs \
                 and not sim_derived:
             outcome["status"]["sim"][s] = "empty"  # the request asked for nothing, so there was nothing to do
@@ -1287,15 +1349,21 @@ def _run_metric(task: "_ModelTask", entry: dict, sources: tuple, failed: dict, o
     outcome["seconds"][stage][index] = time.perf_counter() - start
 
 
-def _simulate(params, config, returned, to_save, stored) -> tuple[dict, bool]:
+def _simulate(params, config, returned, to_save, stored, snapshot_times=None) -> tuple[dict, bool]:
     """One simulation's requested items: loaded when saved (`stored`), computed otherwise. Returns them and
-    whether anything was computed. Raises if any simulated array holds NaN or inf."""
+    whether anything was computed. Raises if any simulated array holds NaN or inf. `snapshot_times` are
+    the request's, for the snapshot items; one run gives both of them."""
     values = {item: stored[item]() for item in returned if item in stored}
-    computed = False
-    for item in dict.fromkeys(returned + to_save):
+    missing = [item for item in dict.fromkeys(returned + to_save) if item not in values]
+    computed = bool(missing)
+    if "sim.snapshots" in missing:
+        made = dict(zip(SNAPSHOT_DATA, SIM_DATA["sim.snapshots"](params, config, snapshot_times)))
+        values.update({item: made[item] for item in missing if item in SNAPSHOT_DATA})
+    elif "sim.snapshot_times" in missing:
+        values["sim.snapshot_times"] = SIM_DATA["sim.snapshot_times"](params, config, snapshot_times)
+    for item in missing:
         if item not in values:
             values[item] = SIM_DATA[item](params, config)
-            computed = True
     for item, value in values.items():
         if isinstance(value, np.ndarray) and not np.isfinite(value).all():
             raise ValueError(f"NaN or inf in {item}")
@@ -1508,7 +1576,8 @@ def output_paths(output: str | Path) -> tuple[Path, Path | None]:
 
 def load_model(folder: str | Path) -> dict:
     """A model folder's record (`model.json`): "model" (the 14 named parameters), "simulations" (each saved
-    simulation by name: "config", "timing", "files" (item: path in the folder) and "code") and "images"
+    simulation by name: "config", "timing", "files" (item: path in the folder), "code", and with a saved
+    snapshot item "snapshots" (the times asked for)) and "images"
     (each image entry by name: "config", and "files": simulation name -> item -> path)."""
     with open(Path(folder) / "model.json", encoding="utf-8") as f:
         return json.load(f)
@@ -1685,31 +1754,43 @@ def _open_record(folder: Path, params: np.ndarray) -> dict:
     return record
 
 
-def _saved_data(folder, record, name, config) -> tuple[dict | None, bool]:
-    """What this simulation already has saved, and whether model.json lists it at all.
+def _saved_data(folder, record, name, config, snapshot_times=None) -> tuple[dict | None, bool, bool]:
+    """What this simulation already has saved, whether model.json lists it at all, and whether its
+    snapshots can be used and added to.
 
-    Returns ({item: function that loads it}, new). The items are its arrays and "sim.timing", but only if
-    the saved config is exactly this one; a different config gives None: nothing is used or added.
+    Returns ({item: function that loads it}, new, snapshots_usable). The items are its arrays and
+    "sim.timing", but only if the saved config is exactly this one; a different config gives None: nothing
+    is used or added. Snapshot items saved at other times than this request's `snapshot_times` are left
+    out, and snapshots_usable is False: they are neither used nor changed.
     """
     entry = record["simulations"].get(name)
     if entry is None:
-        return {}, True
+        return {}, True, True
     if entry["config"] != _json_ready(asdict(config)):
         logger.warning("%s/%s was saved with a different config; not used or changed", folder.name, name)
-        return None, False
-    stored = {item: (lambda file=file: np.load(folder / file)) for item, file in entry["files"].items()}
+        return None, False, False
+    files = entry["files"]
+    usable = True
+    if snapshot_times is not None and entry.get("snapshots", {"times": snapshot_times})["times"] != snapshot_times:
+        logger.warning("%s/%s has snapshots saved at other times; not used or changed", folder.name, name)
+        files = {item: file for item, file in files.items() if item not in SNAPSHOT_DATA}
+        usable = False
+    stored = {item: (lambda file=file: np.load(folder / file)) for item, file in files.items()}
     stored["sim.timing"] = lambda: dict(entry["timing"])
-    return stored, False
+    return stored, False, usable
 
 
-def _save_simulation(folder, record, name, config, arrays, timing, versions) -> None:
-    """Write each array, then list them in model.json (all atomically)."""
+def _save_simulation(folder, record, name, config, arrays, timing, versions, snapshot_times=None) -> None:
+    """Write each array, then list them in model.json (all atomically). A simulation with a snapshot item
+    also records the times asked for, under "snapshots"."""
     entry = record["simulations"].get(name) or {
         "config": _json_ready(asdict(config)),
         "timing": _json_ready(timing),
         "files": {},
         "code": versions,
     }
+    if any(item in SNAPSHOT_DATA for item in arrays):
+        entry["snapshots"] = {"times": snapshot_times}
     for item, array in arrays.items():
         file = array_file(name, item)
         (folder / file).parent.mkdir(parents=True, exist_ok=True)
@@ -1843,7 +1924,10 @@ def _check_models(models) -> np.ndarray:
 
 def _read_request(
     request: dict,
-) -> tuple[list[str], list[str], list[SimulatorConfig], list[ImageConfig], list[dict], list[dict]]:
+) -> tuple:
+    """The request, checked, as its parts: run.return, run.save, the simulator configs, the image configs,
+    the filled-in sim_metrics, img_metrics and derived entries, the composite weights, run.max_return_gb,
+    run.max_hours and the snapshot times (None with no `snapshots` section)."""
     _reject_unknown("request", request, REQUEST_KEYS)
     run_section = request.get("run", {})
     _reject_unknown("run", run_section, RUN_KEYS)
@@ -1864,8 +1948,41 @@ def _read_request(
     sim_entries = _metric_entries(request, "sim_metrics", made)
     img_entries = _metric_entries(request, "img_metrics", made)
     composite_weights = _composite_weights(request, sim_entries, img_entries, len(configs), len(image_configs))
+    snapshot_times = _snapshot_section(request)
+    for key, names in (("return", returned), ("save", saved)):
+        needing = [name for name in names if name in SNAPSHOT_DATA]
+        if needing and snapshot_times is None:
+            raise ValueError(
+                f'run.{key} names {needing}, which need the times to look at: add a snapshots section, '
+                f'e.g. "snapshots": {{"times": [-2.0, -1.0, 0.0]}}'
+            )
     return (returned, saved, configs, image_configs, sim_entries, img_entries, derived_entries, composite_weights,
-            max_return_gb, max_hours)
+            max_return_gb, max_hours, snapshot_times)
+
+
+def _snapshot_section(request: dict) -> list[float] | None:
+    """The `snapshots` section's times, checked: a list of finite numbers (never true or false), at least
+    one, in increasing order, none after `sim.SNAPSHOTS_UNTIL`. None with no section (or null). Whether a
+    time is before a run's start depends on the model, so that is found when the simulation runs."""
+    section = request.get("snapshots")
+    if section is None:
+        return None
+    _reject_unknown("snapshots", section, SNAPSHOT_KEYS)
+    times = section.get("times")
+    if isinstance(times, np.ndarray):
+        times = times.tolist()
+    example = 'e.g. {"times": [-2.0, -1.0, 0.0]}'
+    if not isinstance(times, (list, tuple)) or len(times) == 0:
+        raise ValueError(f"snapshots.times must be a list of at least one time, {example}: {times!r}")
+    for j, value in enumerate(times):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value):
+            raise ValueError(f"snapshots.times[{j}] must be a finite number: {value!r}")
+    times = [float(value) for value in times]
+    if any(later < earlier for earlier, later in zip(times, times[1:])):
+        raise ValueError(f"snapshots.times must be in increasing order: {times}")
+    if times[-1] > sim.SNAPSHOTS_UNTIL:
+        raise ValueError(f"snapshots.times can't be later than {sim.SNAPSHOTS_UNTIL:g}: {times[-1]!r}")
+    return times
 
 
 def _positive_number(value) -> bool:
@@ -1999,6 +2116,10 @@ def _derived_entries(request: dict) -> list[dict]:
                     )
                 kind = derived.METHODS[made[source]["method"]].output
                 level = max(level, DERIVED_LEVELS.index(made[source]["level"]))
+            elif source in SNAPSHOT_DATA:
+                raise ValueError(
+                    f"{where}.inputs[{j}]: {source} can't be a derived entry's input yet ({SNAPSHOTS_LATER})"
+                )
             elif not _names_an_external(source):
                 raise ValueError(
                     f"{where}.inputs[{j}]: {source!r} isn't an input. Known: {[*SIM_INPUT_KINDS, *IMAGE_DATA]}, "
@@ -2148,6 +2269,8 @@ def _metric_entry(where: str, entry, section: str, made: dict[str, dict]) -> dic
                 )
             kind = derived.METHODS[made[name]["method"]].output
         elif kind is None:
+            if name in SNAPSHOT_DATA:
+                raise ValueError(f"{where}.inputs[{j}]: {name} can't be a metric input yet ({SNAPSHOTS_LATER})")
             if not _names_an_external(name):
                 raise ValueError(
                     f"{where}.inputs[{j}]: {name!r} isn't a metric input. Known: "

@@ -84,9 +84,13 @@ How these fit together is described in [docs/architecture.md](docs/architecture.
   `r_half2`), a `SimulatorConfig` setting for now, not a model value. `far_force` stays `"wallin"`
   until TNG targets have been run with both. How they work:
   [docs/spam_physics.md](docs/spam_physics.md#far_force-the-force-past-a-galaxys-edge).
-- **Snapshots of one run (2026-12-02):** `sim.simulate_snapshots` returns one model's particles at
-  several moments of a single run. It is a Simulator function only; `simr` doesn't use it. How it lines
-  up with the other calls: [docs/modules/simulation.md](docs/modules/simulation.md#what-lines-up-with-what).
+- **Snapshots of one run (2026-12-02):** one run of a model can be looked at several times
+  (`sim.simulate_snapshots`), and `simr` hands the moments back as `sim.snapshots` and
+  `sim.snapshot_times`. The times are absolute SPAM times, one list for the whole run, in the request's
+  own `snapshots` section (not in `SimulatorConfig`, so changing them leaves saved simulations
+  reusable); placing them relative to each model's pass is the caller's job. Snapshot items aren't
+  metric or derived inputs yet: series metrics come later, with input kinds of their own. How it works:
+  [docs/modules/simr.md](docs/modules/simr.md#snapshots-of-one-run).
 
 ## Configuration
 One config tree for everything that can change a result, plus a few runtime flags. Sections, checks

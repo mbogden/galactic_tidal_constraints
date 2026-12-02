@@ -37,17 +37,19 @@ def test_defaults_lists_every_field():
     assert request["sim_metrics"] == [] and request["img_metrics"] == []  # the default: no metrics
     assert request["derived"] == []  # and no derived entries
     assert request["composite"] is None  # and no composite ({} would mean equal weights)
+    assert request["snapshots"] is None  # and no snapshot times
 
 
 def test_defaults_equal_the_code():
     """Read the way simr reads a request, the file gives exactly the default configs."""
-    returned, saved, simulators, images, sim_metrics, img_metrics, derived, composite, max_return_gb, max_hours = \
-        simr._read_request(load("defaults.json"))
+    (returned, saved, simulators, images, sim_metrics, img_metrics, derived, composite, max_return_gb, max_hours,
+     snapshot_times) = simr._read_request(load("defaults.json"))
     assert returned == saved == []
     assert max_return_gb == simr.DEFAULT_MAX_RETURN_GB and max_hours == simr.DEFAULT_MAX_HOURS
     assert simulators == [SimulatorConfig()]
     assert images == [ImageConfig()]
     assert sim_metrics == [] and img_metrics == [] and derived == [] and composite is None
+    assert snapshot_times is None
 
 
 @pytest.mark.parametrize("path", sorted(CONFIGS.glob("*.json")), ids=lambda p: p.name)

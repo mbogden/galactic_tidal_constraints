@@ -22,6 +22,7 @@ it: `--models`, `--output`, `--externals`, `--mode`, `--workers` and `--log-leve
 | `run` | `return`: data to hand back in memory (Python only). `save`: data to write to the output folder. Both are lists of names (below). `max_return_gb` and `max_hours`: caps on the returned data and on the run's time | Nothing returned or saved; returned data capped at half the available memory; a 4-hour cap on the worst-case time | [modules/simr.md](modules/simr.md#data-names) |
 | `simulator` | One `SimulatorConfig` entry, or a list of them | One default entry | [modules/simulation.md](modules/simulation.md#simulatorconfig) |
 | `image` | One `ImageConfig` entry, or a list of them | One default entry | [modules/image_creator.md](modules/image_creator.md#imageconfig) |
+| `snapshots` | `times`: the moments one run of each model is looked at, for `sim.snapshots` and `sim.snapshot_times` (below) | No snapshots (`null` also means that) | [modules/simr.md](modules/simr.md#snapshots-of-one-run) |
 | `derived` | Named entries (below), in order: arrays made from other arrays, for metrics to use as data or weights | None | [modules/derived.md](modules/derived.md) |
 | `sim_metrics` | One metric entry (below), or a list of them: metrics whose inputs are `sim.*` items | No metrics (an empty list `[]` also means that) | [modules/metrics.md](modules/metrics.md) |
 | `img_metrics` | The same, for metrics with at least one `img.*` input | No metrics | [modules/metrics.md](modules/metrics.md) |
@@ -41,6 +42,8 @@ needs), so asking only for `sim.orbit` never runs particles.
 | `sim.orbit` | The secondary's center at every step | Fast: no particles |
 | `sim.search_orbit` | The secondary's center from now back to t = −30, the path every run's start lies on | Fast: no particles. About 30,001 rows (~840 KB saved) |
 | `sim.timing` | When the run starts, and why (a dict) | Always recorded in `model.json` when a simulation is saved; it has no `.npy` file |
+| `sim.snapshots` | Every particle at each of `snapshots.times`, from one run | Needs the `snapshots` section. One more run beside `sim.particles`'s. Not a metric input yet |
+| `sim.snapshot_times` | SPAM's own time at each of those moments | Needs the `snapshots` section. Each time asked for is moved to a step |
 | `img.model` | The model image | Needs `sim.particles`, which is made (or loaded) even if not asked for |
 | `img.unperturbed` | The unperturbed image, in the same frame | Needs `sim.unperturbed` |
 
@@ -292,6 +295,9 @@ Everything is checked before anything runs, and an error says where the problem 
 | A wrong type | `simulator[0].lnl must be a number: '0.1'` |
 | A bad value | `simulator[0]: lnl can't be negative: -1` |
 | An empty list | `simulator is an empty list` (an empty **metric** section is fine: no metrics) |
+| A snapshot item without its times | `run.return names ['sim.snapshots'], which need the times to look at: add a snapshots section, …` |
+| Snapshot times out of order | `snapshots.times must be in increasing order: [0.0, -1.0]` |
+| A snapshot item in a metric | `sim_metrics[0].inputs[0]: sim.snapshots can't be a metric input yet (snapshots can only be returned and saved for now)` |
 | An unknown method | `sim_metrics[0].method: unknown method 'closest'. Known: […]` |
 | A wrong metric input | `sim_metrics[0].inputs[0]: closest_approach takes a orbit here, but sim.particles is a particles` |
 | An `img.*` input at the wrong level | `sim_metrics[0].inputs[0]: an img.* input belongs in img_metrics, not sim_metrics` |
