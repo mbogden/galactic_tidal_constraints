@@ -623,3 +623,56 @@ def test_sizes_reach_the_particles():
 def test_force_rejects_an_unknown_galaxy():
     with pytest.raises(ValueError):
         sim.force(1.0, FAR, galaxy=3)
+
+
+# --- CHAR-0: snapshots of one run ---------------------------------------------------------------------
+
+SNAP = replace(SMALL, seed=2)
+
+
+def test_snapshots_shape_and_times():
+    start = sim.get_timing(PARAMS, SNAP)["t_start"]
+    times = [start, start / 2, -0.5, 0.0]
+    particles, snapshot_times = sim.simulate_snapshots(PARAMS, times, SNAP)
+    assert particles.shape == (4, 31, 6)
+    assert snapshot_times.shape == (4,)
+    assert np.isfinite(particles).all()
+    # Each moment is moved to a step; the one for 0 is a full run's end, 1 to 2 steps past now
+    np.testing.assert_allclose(snapshot_times, times, atol=0.0021)
+
+
+def test_snapshots_start_and_end_are_the_single_calls():
+    start = sim.get_timing(PARAMS, SNAP)["t_start"]
+    particles, _ = sim.simulate_snapshots(PARAMS, [start, 0.0], SNAP)
+    np.testing.assert_array_equal(particles[0], sim.initial_state(PARAMS, SNAP))
+    np.testing.assert_array_equal(particles[1], sim.simulate_particles(PARAMS, SNAP))
+
+
+def test_snapshot_centers_lie_on_the_orbit():
+    orbit = sim.simulate_orbit(PARAMS, SNAP)
+    times = [orbit[100, 6], orbit[2500, 6], orbit[-300, 6]]
+    particles, snapshot_times = sim.simulate_snapshots(PARAMS, times, SNAP)
+    np.testing.assert_array_equal(particles[:, -1], orbit[[100, 2500, -300], :6])
+    np.testing.assert_allclose(snapshot_times, times, atol=1e-9)
+
+
+def test_snapshots_use_the_configs_start():
+    fixed = replace(SNAP, start=-3.0)
+    particles, snapshot_times = sim.simulate_snapshots(PARAMS, [-3.0, 0.0], fixed)
+    np.testing.assert_allclose(snapshot_times[0], -3.0)
+    np.testing.assert_array_equal(particles[0], sim.initial_state(PARAMS, fixed))
+    np.testing.assert_array_equal(particles[1], sim.simulate_particles(PARAMS, fixed))
+
+
+def test_snapshots_go_past_now():
+    particles, snapshot_times = sim.simulate_snapshots(PARAMS, [0.0, 1.5], SNAP)
+    np.testing.assert_array_equal(particles[0], sim.simulate_particles(PARAMS, SNAP))
+    np.testing.assert_allclose(snapshot_times[1], 1.5, atol=0.001)
+    assert not np.allclose(particles[1], particles[0])
+
+
+def test_snapshots_reject_bad_times():
+    start = sim.get_timing(PARAMS, SNAP)["t_start"]
+    for times in [[start - 1.0, 0.0], [0.0, -1.0], [0.0, 31.0], []]:
+        with pytest.raises(ValueError):
+            sim.simulate_snapshots(PARAMS, times, SNAP)

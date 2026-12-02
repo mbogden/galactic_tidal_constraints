@@ -206,6 +206,37 @@ def unperturbed_particles(
     return jspam.initial_state(_spam_params(params), **_jspam_args(params, config, t_start=0.0))
 
 
+def simulate_snapshots(
+    params: np.ndarray | list[float],
+    times: np.ndarray | list[float],
+    config: SimulatorConfig = SimulatorConfig(),
+) -> tuple[np.ndarray, np.ndarray]:
+    """Run one SPAM simulation and return every particle at several moments of it.
+
+    The run is `simulate_particles`'s, step for step, with the same start; it is only looked at more than
+    once. So one run shows the same encounter at many times, instead of one run per time.
+
+    Args:
+        params: the 14 collision parameters, in `PARAM_NAMES` order, shape (14,).
+        times: the moments wanted, in SPAM time (now = 0), in increasing order.
+            None may be before the run's start (`get_timing`'s "t_start"), and each is moved to the nearest
+            step (steps are 0.001 apart).
+            0 is the end of a full run, where `simulate_particles` stops.
+            Times after 0 are the future: the run keeps stepping past now, up to t = 30. SPAM is only
+            reliable up to about the first close pass and the tails it makes, so trust far-future moments
+            less.
+        config: how to simulate, including the seed. The default is `SimulatorConfig()`.
+
+    Returns:
+        particles: x, y, z, vx, vy, vz of each particle at each moment, shape (len(times), n1 + n2 + 1, 6),
+            with rows as in `simulate_particles`. A moment at the start is exactly `initial_state`'s
+            result, and a moment at 0 is exactly `simulate_particles`'s.
+        snapshot_times: SPAM's own time at each moment, shape (len(times),). They differ from `times` by
+            the move to a step; the one for 0 is 1 to 2 steps past 0, as a full run's end is.
+    """
+    return jspam.run_snapshots(_spam_params(params), times, **_jspam_args(params, config))
+
+
 def get_timing(params: np.ndarray | list[float], config: SimulatorConfig = SimulatorConfig()) -> dict:
     """When a run starts and how many steps it takes, without running it.
 

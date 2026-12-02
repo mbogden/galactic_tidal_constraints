@@ -69,6 +69,7 @@ The defaults differ from Wallin's only in `heat_mode`, `lnl`, `normalization` an
 |---|---|
 | `simulate_particles(params, config)` | Every particle at the end of the run, `(n1 + n2 + 1, 6)` |
 | `initial_state(params, config)` | Every particle at the start of the run, before any step, `(n1 + n2 + 1, 6)` |
+| `simulate_snapshots(params, times, config)` | Every particle at several moments of one run, `(len(times), n1 + n2 + 1, 6)`, and SPAM's own time at each, `(len(times),)` |
 | `unperturbed_particles(params, config)` | The same starting disks placed around today's centers, as if the galaxies had never met, `(n1 + n2 + 1, 6)` |
 | `simulate_orbit(params, config)` | The secondary's center at the start and after every step, `(n_steps + 1, 7)` |
 | `get_timing(params, config)` | When the run starts and how many steps it takes, as a dict (below), without running it |
@@ -86,6 +87,10 @@ The defaults differ from Wallin's only in `heat_mode`, `lnl`, `normalization` an
 - **Particles** (`simulate_particles`, `initial_state`, `unperturbed_particles`): columns `x, y, z,
   vx, vy, vz`. Rows 0 to n1 − 1 are the primary's disk, the next n2 the secondary's, and the last row
   is the secondary's center. The primary's center stays at the origin, so it has no row.
+- **Snapshots** (`simulate_snapshots`): one particle array per moment, stacked along a new first axis.
+  `times` are SPAM times in increasing order, from the run's start (`get_timing`'s `"t_start"`) up to
+  30; each is moved to the nearest step. 0 is a full run's end, and times after 0 are the future, where
+  SPAM deserves less trust. `simr` doesn't use it: it is for looking at one model's run.
 - **Orbits** (`simulate_orbit`, `search_orbit`): columns `x, y, z, vx, vy, vz, t`, for the secondary's
   center; the primary stays at the origin. `simulate_orbit` runs forward from the start;
   `search_orbit` runs backward from now (row 0 is the model as given).
@@ -95,6 +100,9 @@ The defaults differ from Wallin's only in `heat_mode`, `lnl`, `normalization` an
 - `simulate_orbit`'s last row is exactly where `simulate_particles` leaves the secondary's center: the
   centers' motion doesn't depend on the particles, the heat or the seed. It does depend on the mass model.
 - `initial_state` is exactly the state `simulate_particles` starts from, with the same config.
+- `simulate_snapshots` is `simulate_particles`'s run, looked at more than once: a moment at the start
+  is exactly `initial_state`'s result, a moment at 0 is exactly `simulate_particles`'s, and every
+  moment's last row is exactly a row of `simulate_orbit`.
 - `unperturbed_particles` has the same disks as `initial_state` (same seed, heat and mass model),
   placed around the centers as they are now, so it lines up with `simulate_particles` with no
   translating. Its start settings don't matter, and no start-time search runs.
