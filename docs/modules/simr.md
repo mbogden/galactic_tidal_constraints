@@ -140,6 +140,23 @@ result.data["sim.snapshot_times"][12, 1]   # (4,): SPAM's own time at each
   galaxy, would be 3.8 MB, and 10 times that at 20,000.
 - **Not a metric or derived input yet:** naming a snapshot item in an entry is a config error.
 
+**Drawbacks, as built (2026-12-02):**
+- **Brightness can't be compared between moments.** Each image in `img.snapshots` is divided by its own
+  max, so it matches `img.model` at 0, but a GIF's brightness scale shifts a little from frame to
+  frame. One scale for the whole stack would be steadier and would no longer match `img.model`.
+- **`sim.particles` and `sim.snapshots` together cost two runs**, even when 0 is among the times. The
+  end could be taken from the stack instead.
+- **One list of times for every model.** Models with different passes or starts need separate runs,
+  and the caller works out the times. A per-model list, given beside the models, isn't built.
+- **A time before a model's start fails that model**; moments aren't dropped or moved to fit.
+- **Other times can't be added to an output folder.** Snapshots saved there at other times are neither
+  used nor replaced, so each set of times needs a folder of its own.
+- **No metrics or derived entries on snapshots.** The stacks have no input kinds yet; those come with
+  the first metric that reads a series.
+- **The whole stack is held in memory while a simulation's images are made**: `T × (n1 + n2 + 1) × 24`
+  bytes per simulation in each worker (38 MB for 40 moments of 20,000 particles per galaxy), even when
+  only the images are saved.
+
 ### Seeds
 The seed is part of each simulator entry (`SimulatorConfig.seed`, 0 by default), and `simr` uses it
 for every model. SPAM draws the same random numbers for any model, so with one seed every model's
