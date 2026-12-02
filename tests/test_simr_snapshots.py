@@ -1,5 +1,5 @@
 """Tests for snapshots in the SIMR workflow: one run of each model, looked at several times
-(`sim.snapshots`, `sim.snapshot_times` and the request's `snapshots` section)."""
+(`sim.snapshots`, `sim.snapshot_times`, `img.snapshots` and the request's `snapshots` section)."""
 
 import json
 
@@ -9,6 +9,7 @@ import pytest
 np = pytest.importorskip("numpy")
 jspam = pytest.importorskip("jspam")
 
+from galactic_tidal_constraints.simr import image_creator as img  # noqa: E402
 from galactic_tidal_constraints.simr import simr  # noqa: E402
 from galactic_tidal_constraints.simr import simulation as sim  # noqa: E402
 from galactic_tidal_constraints.simr.simulation import SimulatorConfig  # noqa: E402
@@ -254,3 +255,98 @@ def test_the_time_counts_a_snapshot_run_to_its_last_time():
     exact = sum(round((0.5 - sim.get_timing(params, SimulatorConfig(n1=20, n2=10))["t_start"]) / 0.001)
                 for params in MODELS)
     assert steps(found, "exact") == particles * exact
+
+
+# --- Images of each moment ---------------------------------------------------------------------------
+
+IMAGES = [{"width": 48, "height": 32, "primary_center": [12, 16], "secondary_center": [36, 16]},
+          {"width": 24, "height": 24, "primary_center": [6, 12], "secondary_center": [18, 12], "blur_sigma": 1.0}]
+
+
+def test_an_image_per_moment_comes_back_per_image_entry():
+    result = simr.run(MODELS, request(["img.snapshots", "sim.snapshots"], image=IMAGES))
+    assert result.data["img.snapshots"].shape == (2, 1, 2)
+    for m, params in enumerate(MODELS):
+        for i, image_config in enumerate(result.images):
+            images = result.data["img.snapshots"][m, 0, i]
+            assert images.shape == (4, image_config.height, image_config.width) and images.dtype == np.float32
+            expected = img.create_snapshot_images(result.data["sim.snapshots"][m, 0], params, 20, 10, image_config)
+            np.testing.assert_array_equal(images, expected)
+            assert images.max() == 1.0 and images.min() >= 0.0
+    assert (result.status["img"] == "ran").all()
+
+
+def test_the_image_at_now_is_the_model_image():
+    result = simr.run(PARAMS, request(["img.snapshots", "img.model"], image=IMAGES))
+    for i in range(2):
+        np.testing.assert_array_equal(result.data["img.snapshots"][0, 0, i][2], result.data["img.model"][0, 0, i])
+
+
+def test_images_alone_are_saved_without_the_particles(tmp_path, monkeypatch):
+    first = simr.run(MODELS, request(["img.snapshots"], saved=["img.snapshots"], image=IMAGES), output=tmp_path)
+    for m, model_id in enumerate(first.ids):
+        folder = tmp_path / f"model_{model_id}"
+        assert sorted(p.name for p in folder.rglob("*.npy")) == ["sim_00_img_0000_snapshots.npy",
+                                                                 "sim_00_img_0001_snapshots.npy"]
+        record = simr.load_model(folder)
+        assert record["simulations"]["sim_00"]["files"] == {}
+        assert record["simulations"]["sim_00"]["snapshots"] == {"times": TIMES}
+        assert record["images"]["img_0001"]["files"] == {
+            "sim_00": {"img.snapshots": "images/sim_00_img_0001_snapshots.npy"}}
+        saved = simr.load_images(folder, items="img.snapshots")
+        for i in range(2):
+            np.testing.assert_array_equal(saved["sim_00", f"img_000{i}", "img.snapshots"],
+                                          first.data["img.snapshots"][m, 0, i])
+    # The same request again loads the images: no simulation runs to make them
+    for item in simr.SIM_DATA:
+        monkeypatch.setitem(simr.SIM_DATA, item, _never)
+    again = simr.run(MODELS, request(["img.snapshots"], saved=["img.snapshots"], image=IMAGES), output=tmp_path)
+    assert (again.status["img"] == "reused").all() and (again.status["sim"] == "reused").all()
+    np.testing.assert_array_equal(again.data["img.snapshots"][1, 0, 1], first.data["img.snapshots"][1, 0, 1])
+
+
+def test_saved_snapshots_make_the_images_without_a_new_run(tmp_path, monkeypatch):
+    simr.run(PARAMS, request(saved=["sim.snapshots"]), output=tmp_path)
+    for item in simr.SIM_DATA:
+        monkeypatch.setitem(simr.SIM_DATA, item, _never)
+    result = simr.run(PARAMS, request(["img.snapshots"], saved=["img.snapshots"], image=IMAGES[0]), output=tmp_path)
+    assert result.status["img"].tolist() == [[["ran"]]] and result.status["sim"].tolist() == [["reused"]]
+    assert result.data["img.snapshots"][0, 0, 0].shape == (4, 32, 48)
+
+
+def test_images_saved_at_other_times_are_not_used_or_changed(tmp_path, caplog):
+    first = simr.run(PARAMS, request(["img.snapshots"], saved=["img.snapshots", "img.model"], image=IMAGES[0]),
+                     output=tmp_path)
+    folder = tmp_path / f"model_{first.ids[0]}"
+    with caplog.at_level("WARNING", logger="galactic_tidal_constraints.simr.simr"):
+        second = simr.run(PARAMS, request(["img.snapshots", "img.model"], saved=["img.snapshots"], times=[-2.0, 0.0],
+                                          image=IMAGES[0]), output=tmp_path)
+    assert "has snapshots saved at other times; not used or changed" in caplog.text
+    assert second.data["img.snapshots"][0, 0, 0].shape == (2, 32, 48)  # this run's own, computed
+    saved = simr.load_images(folder)
+    np.testing.assert_array_equal(saved["sim_00", "img_0000", "img.snapshots"], first.data["img.snapshots"][0, 0, 0])
+    np.testing.assert_array_equal(second.data["img.model"][0, 0, 0], saved["sim_00", "img_0000", "img.model"])
+    assert simr.load_model(folder)["simulations"]["sim_00"]["snapshots"] == {"times": TIMES}
+
+
+def test_the_image_stack_needs_the_section_and_is_no_metric_input_yet():
+    with pytest.raises(ValueError, match="run.save names .*img.snapshots.* add a snapshots section"):
+        simr.run(PARAMS, {"run": {"save": ["img.snapshots"]}})
+    entry = {"method": "absolute_difference", "inputs": ["img.snapshots", "img.unperturbed"]}
+    for section in ("img_metrics", "sim_metrics"):
+        with pytest.raises(ValueError, match="img.snapshots can't be a metric input yet"):
+            simr.run(PARAMS, request(**{section: [entry]}))
+    with pytest.raises(ValueError, match="img.snapshots can't be a derived entry's input yet"):
+        simr.run(PARAMS, request(derived=[{"name": "edges", "method": "detect_edges", "inputs": ["img.snapshots"]}]))
+
+
+def test_a_plan_counts_the_image_stacks_and_their_run(monkeypatch):
+    for item in simr.SIM_DATA:
+        monkeypatch.setitem(simr.SIM_DATA, item, _never)
+    speed = {"seconds_per_particle_step": 1e-7, "seconds_per_orbit": 0.0}
+    plan = simr.plan(MODELS, request(["img.snapshots"], saved=["img.snapshots"], image=IMAGES), time="worst",
+                     speed=speed)
+    assert plan["sim_items"] == ["sim.snapshots"] and plan["image_items"] == ["img.snapshots"]
+    expected = {"arrays": 4, "bytes": 2 * 4 * (48 * 32 + 24 * 24) * 4, "upper_bound": False}
+    assert plan["return"]["items"]["img.snapshots"] == plan["save"]["items"]["img.snapshots"] == expected
+    assert plan["time"]["particle_steps"] == 2 * 31 * 3500  # one run per model, to the last time

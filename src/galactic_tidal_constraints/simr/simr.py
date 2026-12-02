@@ -56,7 +56,9 @@ at most 30):
     result.data["sim.snapshot_times"][12, 1]   # (4,): SPAM's own time at each (each time is moved to a step)
 
 The same times are used for every model and simulator entry. A time before a simulation's start fails that
-simulation, like any other error in it. Metric and derived entries can't take the snapshot items yet.
+simulation, like any other error in it. "img.snapshots" is one image per moment, (T, height, width), in the
+model's frame; saving it alone keeps the pictures of a run without its particles. Metric and derived entries
+can't take the snapshot items yet.
 
 With an output (`run(..., output=...)`), every run is recorded in a catalog, whether or not it saves data.
 The output is a folder or a `.json` file, told apart by name:
@@ -194,8 +196,9 @@ SIM_DATA = {
     "sim.snapshots": _snapshots,
     "sim.snapshot_times": _snapshot_times,
 }
-# The items made from the request's `snapshots` section: one run of a model, looked at several times.
-SNAPSHOT_DATA = ("sim.snapshots", "sim.snapshot_times")
+# The simulator items made from the request's `snapshots` section: one run of a model, looked at several
+# times.
+SIM_SNAPSHOT_DATA = ("sim.snapshots", "sim.snapshot_times")
 
 
 def _model_image(values, params, sim_config, image_config):
@@ -206,15 +209,24 @@ def _unperturbed_image(values, params, sim_config, image_config):
     return img.create_image(values["sim.unperturbed"], params, sim_config.n1, sim_config.n2, image_config)
 
 
+def _snapshot_images(values, params, sim_config, image_config):
+    return img.create_snapshot_images(values["sim.snapshots"], params, sim_config.n1, sim_config.n2, image_config)
+
+
 # The data the Image Creator stage can hand back, by name: (the `sim` items it's made from, how). Each is
 # indexed [model, simulator, image]: float32 (height, width), values in [0, 1]. Asking for one makes simr
 # compute (or load) the `sim` items it needs, whether or not those are returned or saved.
 #   img.model:       the particles at the end of the run
 #   img.unperturbed: the same disks placed at today's centers with no steps, in the same frame
+#   img.snapshots:   one image per snapshot time, in the same frame: (T, height, width)
 IMAGE_DATA = {
     "img.model": (("sim.particles",), _model_image),
     "img.unperturbed": (("sim.unperturbed",), _unperturbed_image),
+    "img.snapshots": (("sim.snapshots",), _snapshot_images),
 }
+# Everything made from the request's `snapshots` section. Naming one needs the section; none is a metric
+# or derived input yet; and one saved at other times than a request's is neither used nor changed.
+SNAPSHOT_DATA = (*SIM_SNAPSHOT_DATA, "img.snapshots")
 
 # While a run collects results, its statuses are written to the catalog at most this often (and at the end).
 CATALOG_WRITE_SECONDS = 60.0
@@ -370,8 +382,9 @@ def run(models: np.ndarray, request: dict, output: str | Path | None = None, map
             image (default one `ImageConfig()`): a dict or `ImageConfig`, or a list of them. Every
                 simulation gets every image entry. Centers can be given as lists ([column, row]).
             snapshots (default none; null also means none): `{"times": [...]}`, the moments
-                "sim.snapshots" and "sim.snapshot_times" hold, in SPAM time (now = 0): finite numbers in
-                increasing order, none after 30. Naming either item without it is a ValueError.
+                "sim.snapshots", "sim.snapshot_times" and "img.snapshots" hold, in SPAM time (now = 0):
+                finite numbers in increasing order, none after 30. Naming one of them without it is a
+                ValueError.
             sim_metrics, img_metrics (default none): metric entries, each a dict `{"method", "inputs",
                 "select" (optional), "params" (optional)}` (see the module docstring and
                 `metrics.METHODS`). One entry or a list; an empty list is allowed and means none.
@@ -720,7 +733,8 @@ def _plan(models: np.ndarray, parts: tuple, arrays: dict, records: dict, hashes:
         if name in ("sim.orbit", "sim.search_orbit"):
             return ORBIT_ROWS_AT_MOST * 7 * FLOAT32_BYTES, True
         if name in IMAGE_DATA:
-            return image_config.height * image_config.width * FLOAT32_BYTES, False
+            moments = len(snapshot_times) if name == "img.snapshots" else 1
+            return moments * image_config.height * image_config.width * FLOAT32_BYTES, False
         if name not in made:
             return 0, False  # sim.timing: a small dict
         entry = made[name]  # a derived array made per simulation or per image: the size of what it's made from
@@ -1185,11 +1199,15 @@ def _run_model(task: _ModelTask) -> dict:
                                          if record is not None else ({}, True, True))
         # Images count as saved only under a saved simulation with this config, and an image entry with its config
         usable = [stored is not None and not new and entry is not None for entry in image_entries]
+        # Snapshots saved at other times are left alone: not used, and nothing is saved over them
         stored_images = [
-            _saved_images(folder, entry, name) if ok else {} for entry, ok in zip(image_entries, usable)
+            {item: load for item, load in _saved_images(folder, entry, name).items()
+             if snapshots_usable or item not in SNAPSHOT_DATA} if ok else {}
+            for entry, ok in zip(image_entries, usable)
         ]
         image_to_save = [
-            [item for item in image_saved if item not in saved] if stored is not None and entry is not None else []
+            [item for item in image_saved if item not in saved and (snapshots_usable or item not in SNAPSHOT_DATA)]
+            if stored is not None and entry is not None else []
             for entry, saved in zip(image_entries, stored_images)
         ]
         # The sim items wanted in memory: those returned, those the metrics use, and those the images
@@ -1199,7 +1217,6 @@ def _run_model(task: _ModelTask) -> dict:
             + [need for saved in stored_images for item in image_items if item not in saved
                for need in IMAGE_DATA[item][0]]
         ))
-        # Snapshots saved at other times are left alone: not used, and nothing is saved beside them
         to_save = [] if stored is None else [item for item in sim_saved if item not in stored
                                              and (snapshots_usable or item not in SNAPSHOT_DATA)]
         if new and (sim_saved or any(image_to_save) or sim_derived_saved or img_derived_saved):
@@ -1269,7 +1286,7 @@ def _run_model(task: _ModelTask) -> dict:
                     outcome["data"][item][s, i] = made[item]
             if image_to_save[i]:  # errors while writing aren't caught: they stop the run
                 arrays = {item: made[item] for item in image_to_save[i]}
-                _save_images(folder, record, image_name(i), image_config, name, arrays)
+                _save_images(folder, record, image_name(i), image_config, name, arrays, task.snapshot_times)
             outcome["status"]["img"][s, i] = "ran" if image_computed else "reused"
             outcome["seconds"]["img"][s, i] = time.perf_counter() - start
             img_made, img_failed = {}, dict(sim_failed)
@@ -1357,8 +1374,8 @@ def _simulate(params, config, returned, to_save, stored, snapshot_times=None) ->
     missing = [item for item in dict.fromkeys(returned + to_save) if item not in values]
     computed = bool(missing)
     if "sim.snapshots" in missing:
-        made = dict(zip(SNAPSHOT_DATA, SIM_DATA["sim.snapshots"](params, config, snapshot_times)))
-        values.update({item: made[item] for item in missing if item in SNAPSHOT_DATA})
+        made = dict(zip(SIM_SNAPSHOT_DATA, SIM_DATA["sim.snapshots"](params, config, snapshot_times)))
+        values.update({item: made[item] for item in missing if item in SIM_SNAPSHOT_DATA})
     elif "sim.snapshot_times" in missing:
         values["sim.snapshot_times"] = SIM_DATA["sim.snapshot_times"](params, config, snapshot_times)
     for item in missing:
@@ -1818,9 +1835,12 @@ def _saved_images(folder, entry, simulation) -> dict:
     return {item: (lambda file=file: np.load(folder / file)) for item, file in files.items()}
 
 
-def _save_images(folder, record, name, config, simulation, arrays) -> None:
-    """Write one simulation's images for one image entry, then list them in model.json (all atomically)."""
+def _save_images(folder, record, name, config, simulation, arrays, snapshot_times=None) -> None:
+    """Write one simulation's images for one image entry, then list them in model.json (all atomically).
+    With a snapshot item among them, the simulation's record gets the times asked for, under "snapshots"."""
     entry = record["images"].get(name) or {"config": _config_json(config), "files": {}}
+    if any(item in SNAPSHOT_DATA for item in arrays):
+        record["simulations"][simulation]["snapshots"] = {"times": snapshot_times}
     for item, array in arrays.items():
         file = image_file(simulation, name, item)
         (folder / file).parent.mkdir(parents=True, exist_ok=True)
@@ -2105,6 +2125,10 @@ def _derived_entries(request: dict) -> list[dict]:
             )
         level = 0
         for j, source in enumerate(inputs):
+            if isinstance(source, str) and source in SNAPSHOT_DATA:
+                raise ValueError(
+                    f"{where}.inputs[{j}]: {source} can't be a derived entry's input yet ({SNAPSHOTS_LATER})"
+                )
             if source in SIM_INPUT_KINDS:
                 kind, level = SIM_INPUT_KINDS[source], max(level, 1)
             elif source in IMAGE_DATA:
@@ -2116,10 +2140,6 @@ def _derived_entries(request: dict) -> list[dict]:
                     )
                 kind = derived.METHODS[made[source]["method"]].output
                 level = max(level, DERIVED_LEVELS.index(made[source]["level"]))
-            elif source in SNAPSHOT_DATA:
-                raise ValueError(
-                    f"{where}.inputs[{j}]: {source} can't be a derived entry's input yet ({SNAPSHOTS_LATER})"
-                )
             elif not _names_an_external(source):
                 raise ValueError(
                     f"{where}.inputs[{j}]: {source!r} isn't an input. Known: {[*SIM_INPUT_KINDS, *IMAGE_DATA]}, "
@@ -2254,6 +2274,8 @@ def _metric_entry(where: str, entry, section: str, made: dict[str, dict]) -> dic
                if method.weights else "")
         )
     for j, name in enumerate(inputs):
+        if isinstance(name, str) and name in SNAPSHOT_DATA:
+            raise ValueError(f"{where}.inputs[{j}]: {name} can't be a metric input yet ({SNAPSHOTS_LATER})")
         if section == "sim_metrics" and name in IMAGE_DATA:
             raise ValueError(f"{where}.inputs[{j}]: an img.* input belongs in img_metrics, not sim_metrics")
         kind = SIM_INPUT_KINDS.get(name, "image" if name in IMAGE_DATA else None)
@@ -2269,8 +2291,6 @@ def _metric_entry(where: str, entry, section: str, made: dict[str, dict]) -> dic
                 )
             kind = derived.METHODS[made[name]["method"]].output
         elif kind is None:
-            if name in SNAPSHOT_DATA:
-                raise ValueError(f"{where}.inputs[{j}]: {name} can't be a metric input yet ({SNAPSHOTS_LATER})")
             if not _names_an_external(name):
                 raise ValueError(
                     f"{where}.inputs[{j}]: {name!r} isn't a metric input. Known: "

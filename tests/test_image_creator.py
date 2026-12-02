@@ -243,3 +243,27 @@ def test_real_run_centers_are_within_tolerance(runs):
     # The check that makes create_image fail must pass for a real run and its unperturbed particles
     for which in ("particles", "unperturbed"):
         img._check_particles(runs[which], PARAMS, runs["config"].n1, runs["config"].n2)
+
+
+# --- CHAR-0: an image per moment of one run ----------------------------------------------------------------
+
+
+def test_snapshot_images_share_the_models_frame():
+    config = ImageConfig(width=40, height=20, primary_center=(10, 10), secondary_center=(30, 10), brightness="linear")
+    now = fake_particles(EAST, [(0, 0, 0), (0, 0, 0)], [(10, 0, 0)])
+    earlier = now.copy()
+    earlier[-1, :3] = (4.0, 6.0, 0.0)  # the secondary's center somewhere else: not checked, and not drawn
+    earlier[2, :3] = (5.0, 0.0, 0.0)  # its one particle halfway between the centers
+    images = img.create_snapshot_images(np.stack([earlier, now]), EAST, 2, 1, config)
+    assert images.shape == (2, 20, 40) and images.dtype == np.float32
+    np.testing.assert_array_equal(images[1], img.create_image(now, EAST, 2, 1, config))
+    assert images[0][10, 10] == 1.0 and images[0][10, 20] == 0.5 and images[0][10, 30] == 0.0
+    assert images[1][10, 30] == 0.5  # each image is divided by its own max
+
+
+def test_snapshot_images_need_a_stack():
+    stack = np.stack([fake_particles(EAST, [(0, 0, 0)], [(10, 0, 0)])] * 3)
+    assert img.create_snapshot_images(stack, EAST, 1, 1).shape == (3, 128, 128)
+    for bad, n1 in [(stack[0], 1), (stack, 2), (stack[:, :, :5], 1)]:
+        with pytest.raises(ValueError, match="snapshots must have shape"):
+            img.create_snapshot_images(bad, EAST, n1, 1)

@@ -22,7 +22,7 @@ it: `--models`, `--output`, `--externals`, `--mode`, `--workers` and `--log-leve
 | `run` | `return`: data to hand back in memory (Python only). `save`: data to write to the output folder. Both are lists of names (below). `max_return_gb` and `max_hours`: caps on the returned data and on the run's time | Nothing returned or saved; returned data capped at half the available memory; a 4-hour cap on the worst-case time | [modules/simr.md](modules/simr.md#data-names) |
 | `simulator` | One `SimulatorConfig` entry, or a list of them | One default entry | [modules/simulation.md](modules/simulation.md#simulatorconfig) |
 | `image` | One `ImageConfig` entry, or a list of them | One default entry | [modules/image_creator.md](modules/image_creator.md#imageconfig) |
-| `snapshots` | `times`: the moments one run of each model is looked at, for `sim.snapshots` and `sim.snapshot_times` (below) | No snapshots (`null` also means that) | [modules/simr.md](modules/simr.md#snapshots-of-one-run) |
+| `snapshots` | `times`: the moments one run of each model is looked at, for `sim.snapshots`, `sim.snapshot_times` and `img.snapshots` (below) | No snapshots (`null` also means that) | [modules/simr.md](modules/simr.md#snapshots-of-one-run) |
 | `derived` | Named entries (below), in order: arrays made from other arrays, for metrics to use as data or weights | None | [modules/derived.md](modules/derived.md) |
 | `sim_metrics` | One metric entry (below), or a list of them: metrics whose inputs are `sim.*` items | No metrics (an empty list `[]` also means that) | [modules/metrics.md](modules/metrics.md) |
 | `img_metrics` | The same, for metrics with at least one `img.*` input | No metrics | [modules/metrics.md](modules/metrics.md) |
@@ -46,6 +46,7 @@ needs), so asking only for `sim.orbit` never runs particles.
 | `sim.snapshot_times` | SPAM's own time at each of those moments | Needs the `snapshots` section. Each time asked for is moved to a step |
 | `img.model` | The model image | Needs `sim.particles`, which is made (or loaded) even if not asked for |
 | `img.unperturbed` | The unperturbed image, in the same frame | Needs `sim.unperturbed` |
+| `img.snapshots` | One image per time in `snapshots.times`, in the same frame | Needs the `snapshots` section, and `sim.snapshots`, which is made (or loaded) even if not asked for. Saved alone, it keeps a run's pictures without its particles. Not a metric input yet |
 
 Shapes and details: [modules/simr.md](modules/simr.md#data-names).
 

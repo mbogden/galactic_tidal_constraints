@@ -10,6 +10,8 @@ Pixels: an image is an array of shape (height, width); `image[row, column]`. Pos
 and pixel (c, r) covers columns c - 0.5 to c + 0.5 and rows r - 0.5 to r + 0.5. Rows count down, so the
 sky's +y points up in the image.
 
+`create_snapshot_images` makes one image per moment of a run, all in the model's frame.
+
 How an image is made (`create_image`):
     1. Frame: one matrix for the model (`frame_matrix`) maps every particle to its pixel position.
     2. Bin: count each galaxy's particles per pixel on its own, with a weight per particle (all 1 for now).
@@ -173,6 +175,44 @@ def create_image(
     """
     particles = np.asarray(particles)
     _check_particles(particles, params, n1, n2)
+    return _draw(particles, params, n1, n2, config)
+
+
+def create_snapshot_images(
+    snapshots: np.ndarray, params: np.ndarray | list[float], n1: int, n2: int, config: ImageConfig = ImageConfig()
+) -> np.ndarray:
+    """One image per moment of one run, such as `sim.simulate_snapshots`' particles, all in the model's frame.
+
+    The frame is the model's own (`frame_matrix`), the same at every moment, so the images line up with
+    each other and with `create_image`'s: the secondary moves across a still view. Each image is made as
+    `create_image` makes one, and divided by its own max, so the moment at now is exactly `create_image`'s
+    result for the run's end.
+
+    Args:
+        snapshots: shape (moments, n1 + n2 + 1, 6 or more): at each moment the primary's n1 particles, the
+            secondary's n2, then the secondary's center.
+        params, n1, n2: as in `create_image`.
+
+    Returns:
+        float32, shape (moments, height, width), values in [0, 1].
+
+    Raises:
+        ValueError: not a stack of n1 + n2 + 1 rows per moment, or the model can't be framed. The last
+            row isn't checked against the model's secondary: away from now it's somewhere else.
+    """
+    snapshots = np.asarray(snapshots)
+    if snapshots.ndim != 3 or snapshots.shape[1] != n1 + n2 + 1 or snapshots.shape[2] < 6:
+        raise ValueError(
+            f"snapshots must have shape (moments, n1 + n2 + 1 = {n1 + n2 + 1}, at least 6): {snapshots.shape}"
+        )
+    images = np.empty((len(snapshots), config.height, config.width), dtype=np.float32)
+    for k, particles in enumerate(snapshots):
+        images[k] = _draw(particles, params, n1, n2, config)
+    return images
+
+
+def _draw(particles: np.ndarray, params, n1: int, n2: int, config: ImageConfig) -> np.ndarray:
+    """A checked particle set as an image: frame, bin, combine, blur, brightness, divide by the max."""
     pixels = to_pixels(particles[:-1], params, config)  # the disks; the center row isn't drawn
     weights = _particle_weights(n1, n2)
     counts = np.stack(

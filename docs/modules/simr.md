@@ -44,7 +44,7 @@ request = {
 | `run.max_hours` | `4.0` | The longest the run's simulations may take, in hours of wall time, at the worst case and over all its workers; `null`: no cap. A run that could take longer stops before anything is computed (see Planning a run) |
 | `simulator` | one `SimulatorConfig()` | A dict (keys are `SimulatorConfig` fields) or a `SimulatorConfig`, or a list of them |
 | `image` | one `ImageConfig()` | A dict (keys are `ImageConfig` fields) or an `ImageConfig`, or a list of them. Centers are lists in JSON (`[column, row]`). See [image_creator.md](image_creator.md) |
-| `snapshots` | none | `{"times": [...]}`: the moments `sim.snapshots` and `sim.snapshot_times` hold (see Snapshots of one run) |
+| `snapshots` | none | `{"times": [...]}`: the moments `sim.snapshots`, `sim.snapshot_times` and `img.snapshots` hold (see Snapshots of one run) |
 | `derived` | none | Named entries, in order: arrays made from other arrays, which metrics name as `drv.<name>`. See [derived.md](derived.md) and [configuration.md](../configuration.md#derived-entries) |
 | `sim_metrics` | none | Metric entries whose inputs are `sim.*` items: one dict or a list ([] is also none). See [metrics.md](metrics.md) and [configuration.md](../configuration.md#metric-entries) |
 | `img_metrics` | none | Metric entries with at least one `img.*` input, likewise |
@@ -83,6 +83,7 @@ simulation's own particles and that simulator's `n1` and `n2`):
 |---|---|---|
 | `img.model` | `sim.particles` | The model image, `float32` `(height, width)` in [0, 1] |
 | `img.unperturbed` | `sim.unperturbed` | The unperturbed image, in the same frame |
+| `img.snapshots` | `sim.snapshots` | One image per snapshot time, in the same frame, `float32` `(T, height, width)`. Needs the `snapshots` section |
 
 `run.return` also takes derived entries, as `drv.<name>`
 ([configuration.md](../configuration.md#derived-entries)): one made per simulation or per image comes
@@ -130,6 +131,13 @@ result.data["sim.snapshot_times"][12, 1]   # (4,): SPAM's own time at each
   for 0 is 1 to 2 steps past 0, as a full run's end is. Asked for alone, it costs no particle run.
 - **Cost:** a snapshot run is one more run beside `sim.particles`'s, from the start to the last time.
   `simr.plan` and both caps count it.
+- **`img.snapshots`** is one image per moment for each image entry, `(T, height, width)`, made with
+  `img.create_snapshot_images`: every moment in the model's frame, each divided by its own max, so the
+  image at 0 is exactly `img.model`. It needs `sim.snapshots`, which is made (or loaded) even if not
+  asked for.
+- **Pictures without the particles:** `"save": ["img.snapshots"]` keeps a run's images and never writes
+  its particles. A stack of 40 images at 128 × 128 is 2.6 MB; the particles behind it, at 2,000 per
+  galaxy, would be 3.8 MB, and 10 times that at 20,000.
 - **Not a metric or derived input yet:** naming a snapshot item in an entry is a config error.
 
 ### Seeds
@@ -441,6 +449,7 @@ code (see The command line) depends on the simulations only.
         images/
             sim_00_img_0000_model.npy        one file per saved image: <simulation>_<image>_<item>.npy
             sim_00_img_0000_unperturbed.npy
+            sim_00_img_0000_snapshots.npy    an image per snapshot time, (T, height, width)
         derived/                  derived arrays made from this model's data that `run.save` named
             sim_00_drv_model_win.npy         one made per simulation: <simulation>_drv_<name>.npy
             sim_00_img_0000_drv_tidal.npy    one made per image: <simulation>_<image>_drv_<name>.npy
@@ -529,7 +538,8 @@ each entry's full config, plus `files` pointing to what's on disk.
 - Saving only images still records their simulation (config, timing, code, `"files": {}`), so it's
   clear what made them.
 - `timing` is always recorded (it's small); `sim.timing` has no `.npy`.
-- A simulation with a saved snapshot item also records the times asked for:
+- A simulation with a saved snapshot item (its own, or an image entry's `img.snapshots`) also records
+  the times asked for:
   `"snapshots": {"times": [-2.0, -1.0, 0.0, 1.5]}`, beside `files` (`simulations/sim_00_snapshots.npy`,
   `simulations/sim_00_snapshot_times.npy`).
 - `code` is the code the simulation was made with: each repo's commit, and whether it had
@@ -550,9 +560,9 @@ same config** counts as already saved:
 - arrays it's missing (e.g. `sim.unperturbed` asked for later) are computed and added.
 
 A saved simulation with a different config is neither used nor changed, and a warning is logged.
-The same holds for its snapshot items when they were saved at other times than this run's
-`snapshots.times`: they're neither used nor replaced (a warning is logged), while the simulation's
-other arrays are still reused. Save other times in another output folder.
+The same holds for its snapshot items (`img.snapshots` included) when they were saved at other times
+than this run's `snapshots.times`: they're neither used nor replaced (a warning is logged), while the
+simulation's other arrays and images are still reused. Save other times in another output folder.
 Code versions are recorded but not compared; higher-level code can check them.
 
 Images work the same way. A saved image is reused when **both** its image entry's config and its
