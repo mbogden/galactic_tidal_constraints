@@ -10,6 +10,9 @@ What SPAM's parameters and options actually do, worked out by reading the Fortra
 [`4c99688`](https://github.com/mbogden/JSPAM/tree/4c99688680d7be53e29493db25e1a706925630dd) (2026-11-30),
 which leaves everything else on this page as it was: with those three at their defaults, SPAM's
 output is the same bit for bit.
+`run_snapshots` (one run returned at several moments) was added in
+[`b64f734`](https://github.com/mbogden/JSPAM/tree/b64f73444ebe5f0b78c526c6c1f05a7cd17b6b01) (2026-12-02),
+the commit `pyproject.toml` pins; it changes no existing run.
 Routine names are given so they can be found again; line numbers drift, so only a few hard-coded
 constants link to their lines at that commit. The fork's edits to Wallin's Fortran are listed in its
 README, [Changes from the original](https://github.com/mbogden/JSPAM/tree/simr-branch#changes-from-the-original).
