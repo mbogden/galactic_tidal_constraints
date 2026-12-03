@@ -80,6 +80,11 @@ class SimulatorConfig:
             galaxy's profile is stretched to it at the same mass, so the force, the disk's starting speeds
             and how far friction reaches (the primary's edge) follow. None (the default) keeps the unit
             galaxy's own, about 0.47 (`half_mass_radius`). Giving either needs far_force="inverse_square".
+        disk_power: how both disks' particles are spread at the start: their surface density falls as
+            1 / r**disk_power, from each disk's inner radius (0.05) to its `rout`. 1 (the default, the
+            original) has as many particles in each ring of equal width; 0 is a uniform disk. A smaller
+            value puts more of the particles in the outer disk, where tidal features come from. The
+            particles have no mass, so the centers' orbit doesn't change; what an image shows does.
         start: when the run starts (SPAM time, now = 0; one unit is about 87 Myr).
             "pass" (the default): `LEAD_FACTOR` x rout1 / speed before a close pass, chosen by `start_pass`
                 from the passes back to t = -30 (see `find_passes`).
@@ -109,6 +114,7 @@ class SimulatorConfig:
     far_force: str = "wallin"
     r_half1: float | None = None
     r_half2: float | None = None
+    disk_power: float = 1.0
     start: str | float = "pass"
     start_pass: int = 1
     no_pass: str | float = -5.0
@@ -145,6 +151,8 @@ class SimulatorConfig:
                 raise ValueError(f"{name} must be positive: {value!r}")
             if self.far_force != "inverse_square":
                 raise ValueError(f'{name} needs far_force="inverse_square"')
+        if isinstance(self.disk_power, bool) or not isinstance(self.disk_power, (int, float, np.integer, np.floating))                 or not np.isfinite(self.disk_power):
+            raise ValueError(f"disk_power must be a finite number: {self.disk_power!r}")
         if isinstance(self.start, str):
             if self.start not in ("pass", "wallin"):
                 raise ValueError(f'start must be "pass", "wallin" or a negative number: {self.start!r}')
@@ -419,6 +427,7 @@ def _jspam_args(params: np.ndarray | list[float], config: SimulatorConfig, t_sta
         "heat1": config.heat1,
         "heat2": config.heat2,
         "heat_mode": config.heat_mode,
+        "disk_power": config.disk_power,
         **_orbit_args(config),
     }
 

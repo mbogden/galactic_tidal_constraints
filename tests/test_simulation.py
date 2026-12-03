@@ -189,7 +189,7 @@ def test_config_defaults():
         "seed": 0, "n1": 1000, "n2": 1000, "heat1": 0.0, "heat2": 0.0, "heat_mode": "centered",
         "lnl": 0.1, "r_scale": 10.0, "m_halo": 5.8, "m_bulge": 0.3333, "h_bulge": 0.2, "h_disk": 1.0,
         "normalization": "total", "far_force": "wallin", "r_half1": None, "r_half2": None,
-        "start": "pass", "start_pass": 1, "no_pass": -5.0,
+        "disk_power": 1.0, "start": "pass", "start_pass": 1, "no_pass": -5.0,
     }  # fmt: skip
 
 
@@ -723,3 +723,39 @@ def test_orbit_until_rejects_bad_times():
     for until in [start - 1.0, 30.5, float("nan"), float("inf")]:
         with pytest.raises(ValueError):
             sim.simulate_orbit(PARAMS, SNAP, until=until)
+
+
+# --- CHAR-0: how the disk particles are spread ----------------------------------------------------------
+
+
+def test_disk_power_1_is_the_default_run():
+    np.testing.assert_array_equal(
+        sim.simulate_particles(PARAMS, replace(SNAP, disk_power=1.0)), sim.simulate_particles(PARAMS, SNAP)
+    )
+    assert SimulatorConfig().disk_power == 1.0
+
+
+def test_a_smaller_disk_power_puts_more_particles_in_the_outer_disk():
+    rout1 = PARAMS[sim.PARAM_INDEX["rout1"]]
+    outer = []
+    for power in (1.0, 0.5, 0.0):
+        state = sim.unperturbed_particles(PARAMS, SimulatorConfig(n1=5000, n2=10, seed=1, disk_power=power))
+        outer.append(np.mean(np.linalg.norm(state[:5000, :3], axis=1) > 0.5 * rout1))
+    assert outer == pytest.approx([0.50, 0.65, 0.75], abs=0.03)
+
+
+def test_disk_power_reaches_every_particle_function_and_leaves_the_orbit_alone():
+    spread = replace(SNAP, disk_power=0.0)
+    start = sim.get_timing(PARAMS, spread)["t_start"]
+    particles, _ = sim.simulate_snapshots(PARAMS, [start, 0.0], spread)
+    np.testing.assert_array_equal(particles[0], sim.initial_state(PARAMS, spread))
+    np.testing.assert_array_equal(particles[1], sim.simulate_particles(PARAMS, spread))
+    assert not np.allclose(particles[1][:-1], sim.simulate_particles(PARAMS, SNAP)[:-1])
+    np.testing.assert_array_equal(particles[1][-1], sim.simulate_particles(PARAMS, SNAP)[-1])
+    np.testing.assert_array_equal(sim.simulate_orbit(PARAMS, spread), sim.simulate_orbit(PARAMS, SNAP))
+
+
+@pytest.mark.parametrize("power", [float("nan"), float("inf"), "1", None, True])
+def test_disk_power_must_be_a_finite_number(power):
+    with pytest.raises(ValueError, match="disk_power"):
+        SimulatorConfig(disk_power=power)

@@ -11,8 +11,10 @@ What SPAM's parameters and options actually do, worked out by reading the Fortra
 which leaves everything else on this page as it was: with those three at their defaults, SPAM's
 output is the same bit for bit.
 `run_snapshots` (one run returned at several moments) was added in
-[`b64f734`](https://github.com/mbogden/JSPAM/tree/b64f73444ebe5f0b78c526c6c1f05a7cd17b6b01) (2026-12-02),
-the commit `pyproject.toml` pins; it changes no existing run.
+[`b64f734`](https://github.com/mbogden/JSPAM/tree/b64f73444ebe5f0b78c526c6c1f05a7cd17b6b01) (2026-12-02); it changes no existing run.
+`disk_power` (the disk particles' surface density as 1/r^`disk_power`) was added in
+[`3856a78`](https://github.com/mbogden/JSPAM/tree/3856a788c7a7f9de710fa672be7ada20412ef7b6) (2026-12-03),
+the commit `pyproject.toml` pins; at its default, 1, every run is the same bit for bit.
 Routine names are given so they can be found again; line numbers drift, so only a few hard-coded
 constants link to their lines at that commit. The fork's edits to Wallin's Fortran are listed in its
 README, [Changes from the original](https://github.com/mbogden/JSPAM/tree/simr-branch#changes-from-the-original).
@@ -388,6 +390,13 @@ setup_module.f90). It never changes a force. The disk option `opt` picks the pro
 `opt1` and `opt2` are fixed at 1 by `standard_galaxy1/2` (parameters_module.f90), and nothing in the
 22-value path changes them. So every disk is the 1/r profile, from r = 0.05 (`rin`, also fixed) to
 `rout`. Using rscale would mean changing `opt` in the Fortran.
+
+The fork adds one choice inside `opt = 1`: `disk_power` (`SimulatorConfig.disk_power`), the exponent in
+1/r^`disk_power`. 1 is the original 1/r, with as many particles in each ring of equal width; 0 is a
+uniform disk; smaller values put more particles in the outer disk. Half the particles lie inside
+((`rin`^k + `rout`^k) / 2)^(1/k), with k = 2 − `disk_power`: 0.50 `rout` at 1, 0.63 at 0.5, 0.71 at 0.
+The particles are massless, so this changes where a run's resolution goes and what an image shows, and
+nothing about the two centers.
 
 ## Open questions
 SPAM behaviors that may be wrong for our science, found while rebuilding `sim` (2026-11-03 to 11-04),

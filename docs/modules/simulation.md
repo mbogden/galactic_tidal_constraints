@@ -57,6 +57,7 @@ Everything that sets a result, apart from the model. Frozen, and checked when ma
 | `normalization` | `"total"` | `"total"`: the unit galaxy's mass is always 1. `"wallin"`: divided by a fixed 7.13333 |
 | `far_force` | `"wallin"` | The force past a galaxy's edge. `"wallin"`: from SPAM's table, so it stops falling at r = 10. `"inverse_square"`: it falls as 1/r² at every distance |
 | `r_half1`, `r_half2` | `None`, `None` | Each galaxy's half-mass radius; `None` keeps the unit galaxy's own (about 0.47). Giving either needs `far_force="inverse_square"` |
+| `disk_power` | 1.0 | How both disks' particles are spread at the start: surface density 1/r^`disk_power`, from r = 0.05 to `rout`. 1 is the original; 0 is a uniform disk. Smaller puts more particles in the outer disk. The centers' orbit doesn't change |
 | `start` | `"pass"` | When the run starts: `"pass"`, `"wallin"` (SPAM's own search) or a negative time (below) |
 | `start_pass` | 1 | With `"pass"`: which close pass, 1 being the most recent |
 | `no_pass` | −5 | With `"pass"`, when that pass doesn't exist back to t = −30: start at this time, or `"error"` to raise a `ValueError` |

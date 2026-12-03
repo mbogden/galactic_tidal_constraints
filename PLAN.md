@@ -89,6 +89,10 @@ How these fit together is described in [docs/architecture.md](docs/architecture.
   `r_half2`), a `SimulatorConfig` setting for now, not a model value. `far_force` stays `"wallin"`
   until TNG targets have been run with both. How they work:
   [docs/spam_physics.md](docs/spam_physics.md#far_force-the-force-past-a-galaxys-edge).
+- **Disk particle spread (2026-12-03):** `SimulatorConfig.disk_power` (default 1, the original): the disk
+  particles' surface density falls as 1/r^`disk_power`, so a smaller value spends more of a run's particles
+  on the outer disk and the tidal features. The particles have no mass, so the physics of the centers is
+  untouched; an image's meaning changes. [docs/modules/simulation.md](docs/modules/simulation.md#simulatorconfig).
 - **Snapshots of one run (2026-12-02):** one run of a model can be looked at several times
   (`sim.simulate_snapshots`), and `simr` hands the moments back as `sim.snapshots`,
   `sim.snapshot_times` and `img.snapshots` (an image per moment, in the model's frame, each divided by
