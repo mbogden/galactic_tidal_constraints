@@ -39,6 +39,9 @@ UNUSED_PARAMS = (0.3, 0.3, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0)
 # (SPAM's own lead, from getTStart).
 LEAD_FACTOR = 10.0
 
+# SPAM's step, in its time units.
+TIME_STEP = jspam.STEP
+
 # The latest moment `simulate_snapshots` can be asked for, in SPAM time: as far past now as the start-time
 # search looks back.
 SNAPSHOTS_UNTIL = jspam.SEARCH_WINDOW
@@ -358,19 +361,40 @@ def _missing_pass_message(path: np.ndarray, found: int, wanted: int) -> str:
     return message
 
 
-def simulate_orbit(params: np.ndarray | list[float], config: SimulatorConfig = SimulatorConfig()) -> np.ndarray:
+def simulate_orbit(
+    params: np.ndarray | list[float], config: SimulatorConfig = SimulatorConfig(), until: float = 0.0
+) -> np.ndarray:
     """The secondary galaxy's center at every step of a run, with no particles (about 0.05 s).
 
     The primary's center stays at the origin, so this is the whole orbit. The centers' motion doesn't
     depend on the particles or the seed, so the last row is exactly where `simulate_particles` leaves the
     secondary's center.
 
+    Args:
+        until: when the orbit ends, in SPAM time. 0 (the default) is a full run's end, where
+            `simulate_particles` stops. Any other time from the run's start (`get_timing`'s "t_start") up
+            to 30 ends there instead, moved to the nearest step: the same run stopped early, or carried on
+            past t = 0. Its last row is exactly the center row of `simulate_snapshots` at that time.
+
     Returns:
         x, y, z, vx, vy, vz, t at the start and after each step, shape (n_steps + 1, 7), with n_steps
-        from `get_timing`.
+        from `get_timing` when `until` is 0.
+
+    Raises:
+        ValueError: `until` isn't a finite number, is before the run's start, or is after 30.
     """
     t_start = _choose_start(params, config)[0]
-    return jspam.run_orbit(_spam_params(params), t_start=t_start, **_orbit_args(config))
+    if until == 0:
+        return jspam.run_orbit(_spam_params(params), t_start=t_start, **_orbit_args(config))
+    if isinstance(until, bool) or not np.isfinite(until):
+        raise ValueError(f"until must be a finite time: {until!r}")
+    if until > SNAPSHOTS_UNTIL:
+        raise ValueError(f"until can't be later than {SNAPSHOTS_UNTIL:g}: {until!r}")
+    start = get_timing(params, config)["t_start"]  # the start the run really uses (SPAM's own, with "wallin")
+    if until < start - TIME_STEP / 2:
+        raise ValueError(f"until ({until!r}) is before the run's start ({start:.6f})")
+    n_steps = max(0, int(np.rint((until - start) / TIME_STEP)))
+    return jspam.run_orbit(_spam_params(params), n_steps=n_steps, t_start=t_start, **_orbit_args(config))
 
 
 def _spam_params(params: np.ndarray | list[float]) -> np.ndarray:

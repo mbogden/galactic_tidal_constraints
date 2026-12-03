@@ -71,7 +71,7 @@ The defaults differ from Wallin's only in `heat_mode`, `lnl`, `normalization` an
 | `initial_state(params, config)` | Every particle at the start of the run, before any step, `(n1 + n2 + 1, 6)` |
 | `simulate_snapshots(params, times, config)` | Every particle at several moments of one run, `(len(times), n1 + n2 + 1, 6)`, and SPAM's own time at each, `(len(times),)` |
 | `unperturbed_particles(params, config)` | The same starting disks placed around today's centers, as if the galaxies had never met, `(n1 + n2 + 1, 6)` |
-| `simulate_orbit(params, config)` | The secondary's center at the start and after every step, `(n_steps + 1, 7)` |
+| `simulate_orbit(params, config, until=0.0)` | The secondary's center at the start and after every step, `(n_steps + 1, 7)`. `until`: end at another time, from the run's start up to 30, instead of a full run's end |
 | `get_timing(params, config)` | When the run starts and how many steps it takes, as a dict (below), without running it |
 | `search_orbit(params, config)` | The secondary's center from now back to t = −30, one row per step, about `(30001, 7)` |
 | `find_passes(params, config)` | Every close pass on that path, most recent first, as a list of dicts (below) |
@@ -104,6 +104,9 @@ The defaults differ from Wallin's only in `heat_mode`, `lnl`, `normalization` an
 - `simulate_snapshots` is `simulate_particles`'s run, looked at more than once: a moment at the start
   is exactly `initial_state`'s result, a moment at 0 is exactly `simulate_particles`'s, and every
   moment's last row is exactly a row of `simulate_orbit`.
+- `simulate_orbit` with `until` is the same run stopped early or carried on past t = 0: its rows are
+  the full orbit's, and its last row is exactly `simulate_snapshots`' center at that time. `until` is
+  moved to the nearest step.
 - `unperturbed_particles` has the same disks as `initial_state` (same seed, heat and mass model),
   placed around the centers as they are now, so it lines up with `simulate_particles` with no
   translating. Its start settings don't matter, and no start-time search runs.

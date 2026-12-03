@@ -690,3 +690,36 @@ def test_snapshots_reject_bad_times():
     for times in [[start - 1.0, 0.0], [0.0, -1.0], [0.0, 31.0], []]:
         with pytest.raises(ValueError):
             sim.simulate_snapshots(PARAMS, times, SNAP)
+
+
+# --- CHAR-0: an orbit that ends at another time ----------------------------------------------------------
+
+
+def test_orbit_until_0_is_the_default():
+    np.testing.assert_array_equal(sim.simulate_orbit(PARAMS, SNAP, until=0.0), sim.simulate_orbit(PARAMS, SNAP))
+
+
+def test_orbit_until_a_later_time_carries_the_same_run_on():
+    orbit = sim.simulate_orbit(PARAMS, SNAP)
+    longer = sim.simulate_orbit(PARAMS, SNAP, until=1.5)
+    np.testing.assert_array_equal(longer[: len(orbit)], orbit)
+    np.testing.assert_allclose(longer[-1, 6], 1.5, atol=0.0005 + 1e-9)
+    particles, snapshot_times = sim.simulate_snapshots(PARAMS, [1.5], SNAP)
+    np.testing.assert_array_equal(longer[-1, :6], particles[0][-1])
+    np.testing.assert_allclose(longer[-1, 6], snapshot_times[0], atol=1e-9)
+
+
+def test_orbit_until_an_earlier_time_stops_the_same_run_early():
+    orbit = sim.simulate_orbit(PARAMS, SNAP)
+    shorter = sim.simulate_orbit(PARAMS, SNAP, until=-1.0)
+    np.testing.assert_array_equal(shorter, orbit[: len(shorter)])
+    np.testing.assert_allclose(shorter[-1, 6], -1.0, atol=0.0005 + 1e-9)
+    start = sim.get_timing(PARAMS, SNAP)["t_start"]
+    assert sim.simulate_orbit(PARAMS, SNAP, until=start).shape == (1, 7)  # the start alone
+
+
+def test_orbit_until_rejects_bad_times():
+    start = sim.get_timing(PARAMS, SNAP)["t_start"]
+    for until in [start - 1.0, 30.5, float("nan"), float("inf")]:
+        with pytest.raises(ValueError):
+            sim.simulate_orbit(PARAMS, SNAP, until=until)
