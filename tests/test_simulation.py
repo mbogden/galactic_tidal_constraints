@@ -669,6 +669,20 @@ def test_snapshots_go_past_now():
     np.testing.assert_array_equal(particles[0], sim.simulate_particles(PARAMS, SNAP))
     np.testing.assert_allclose(snapshot_times[1], 1.5, atol=0.001)
     assert not np.allclose(particles[1], particles[0])
+    # The future is the same orbit carried on: the centers' path for that many steps ends on it
+    start = sim.get_timing(PARAMS, SNAP)["t_start"]
+    orbit = jspam.run_orbit(sim._spam_params(PARAMS), n_steps=int(round((1.5 - start) / 0.001)),
+                            t_start=start, **sim._orbit_args(SNAP))
+    np.testing.assert_array_equal(particles[1][-1], orbit[-1, :6])
+
+
+def test_snapshots_use_the_far_force():
+    """The far force reaches the snapshot run, with a fixed start."""
+    config = replace(SNAP, start=-4.0, far_force="inverse_square")
+    particles, snapshot_times = sim.simulate_snapshots(PARAMS, [-4.0, 0.0], config)
+    np.testing.assert_array_equal(particles[0], sim.initial_state(PARAMS, config))
+    np.testing.assert_array_equal(particles[1], sim.simulate_particles(PARAMS, config))
+    assert not np.array_equal(particles[1], sim.simulate_particles(PARAMS, replace(config, far_force="wallin")))
 
 
 def test_snapshots_reject_bad_times():
