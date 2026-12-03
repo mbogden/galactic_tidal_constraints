@@ -38,6 +38,12 @@ Running and picturing:
     with_lead               the config to run a model with: a start one lead before its moca
     fit_view                where the two centers go in an image so that every moment of a run fits
 
+One galaxy, at one radius (each from SPAM's own force law, so it follows the mass model and the galaxy's size):
+    rotation_speed          the speed of a circular orbit
+    turning_rate            radians per unit time on that orbit
+    escape_speed            the speed needed to leave; always with the 1/r**2 force past the galaxy's edge
+    mass_inside             the galaxy's mass within the radius
+
 Every function that moves along the orbit takes the `SimulatorConfig`: the path depends on the mass model,
 `lnl`, `far_force` and the start, so a moment on it means something only together with those settings.
 """
@@ -467,10 +473,8 @@ def parabolic_speed(
             'parabolic_speed needs far_force="inverse_square": with "wallin" the force stops falling at'
             " r = 10, so no speed escapes"
         )
-    r = np.geomspace(distance, max(1e4, 1e3 * distance), 200_001)
-    pull = mass1 * sim.force(r, config, galaxy=1) + mass2 * sim.force(r, config, galaxy=2)
-    inside = np.sum((pull[1:] + pull[:-1]) / 2 * np.diff(r))
-    return float(np.sqrt(2 * (inside + pull[-1] * r[-1])))  # past the grid the pull falls as 1/r**2
+    pull = lambda r: mass1 * sim.force(r, config, galaxy=1) + mass2 * sim.force(r, config, galaxy=2)  # noqa: E731
+    return float(np.sqrt(2 * _summed_outward(pull, distance)))
 
 
 # --- Running and picturing ---------------------------------------------------------------------------
@@ -591,6 +595,95 @@ def fit_view(
     centers = {"primary_center": (float(primary[0]), float(primary[1])),
                "secondary_center": (float(secondary[0]), float(secondary[1]))}
     return centers, (float(x_low), float(x_low + side), float(y_high - side), float(y_high))
+
+
+# --- One galaxy, at one radius -----------------------------------------------------------------------
+
+
+def rotation_speed(
+    r: np.ndarray | float, mass: float, config: SimulatorConfig = SimulatorConfig(), galaxy: int = 1
+) -> np.ndarray:
+    """The speed of a circular orbit at each distance r from a galaxy's center: sqrt(pull x r).
+
+    Inside the disk it is the speed SPAM starts that galaxy's disk particles with.
+
+    Args:
+        r: distances from the galaxy's center (SPAM units), any shape, all positive.
+        mass: the galaxy's mass (mass1 or mass2).
+        config: sets the mass model, `far_force` and the sizes (`simulation.force`).
+        galaxy: 1 for the primary's size (`r_half1`) or 2 for the secondary's (`r_half2`).
+
+    Returns:
+        The speeds, the same shape as r.
+    """
+    r = _checked_radius(r, mass)
+    return np.sqrt(mass * sim.force(r, config, galaxy) * r)
+
+
+def turning_rate(
+    r: np.ndarray | float, mass: float, config: SimulatorConfig = SimulatorConfig(), galaxy: int = 1
+) -> np.ndarray:
+    """Radians per unit time on a circular orbit at each distance r: `rotation_speed` / r.
+
+    Arguments as `rotation_speed`. Returns the rates, the same shape as r.
+    """
+    return rotation_speed(r, mass, config, galaxy) / _checked_radius(r, mass)
+
+
+def escape_speed(
+    r: np.ndarray | float, mass: float, config: SimulatorConfig = SimulatorConfig(), galaxy: int = 1
+) -> np.ndarray:
+    """The speed needed at each distance r to leave a galaxy for good: v**2 is twice its pull summed from
+    r outward.
+
+    The pull past the galaxy's edge is always taken as 1/r**2, whatever the config's `far_force`. With
+    "wallin" the force stops falling at r = 10, so the sum has no end and nothing escapes; inside r = 10
+    the two settings agree to 0.08%, so this is the escape speed the galaxy would have on its own.
+
+    Arguments as `rotation_speed`. Returns the speeds, the same shape as r.
+    """
+    r = _checked_radius(r, mass)
+    config = replace(config, far_force="inverse_square")
+    pull = lambda x: mass * sim.force(x, config, galaxy)  # noqa: E731
+    summed = np.array([_summed_outward(pull, start) for start in r.ravel()])
+    return np.sqrt(2 * summed).reshape(r.shape)
+
+
+def mass_inside(
+    r: np.ndarray | float, mass: float, config: SimulatorConfig = SimulatorConfig(), galaxy: int = 1
+) -> np.ndarray:
+    """A galaxy's mass within each distance r of its center, from SPAM's table (`simulation.mass_profile`).
+
+    The table is the unit galaxy's; a galaxy of another size (`r_half1`, `r_half2`) is the same profile
+    stretched, M(<r) = mass x m(r / s). Past the galaxy's edge it is all of the galaxy's mass, which under
+    Wallin's normalization is about 0.5% short of `mass`.
+
+    Arguments as `rotation_speed`. Returns the masses, the same shape as r.
+    """
+    r = _checked_radius(r, mass)
+    if galaxy not in (1, 2):
+        raise ValueError(f"galaxy must be 1 or 2: {galaxy!r}")
+    r_half = config.r_half1 if galaxy == 1 else config.r_half2
+    scale = 1.0 if r_half is None else r_half / sim.half_mass_radius(config)
+    table = sim.mass_profile(config)
+    radius = np.concatenate([[0.0], table["radius"]])
+    total = np.concatenate([[0.0], table["total"]])
+    return mass * np.interp(r / scale, radius, total)
+
+
+def _summed_outward(pull, distance: float) -> float:
+    """A pull (a function of distance) summed from `distance` to infinity. Past the grid it falls as 1/r**2."""
+    r = np.geomspace(distance, max(1e4, 1e3 * distance), 200_001)
+    values = pull(r)
+    return float(np.sum((values[1:] + values[:-1]) / 2 * np.diff(r)) + values[-1] * r[-1])
+
+
+def _checked_radius(r: np.ndarray | float, mass: float) -> np.ndarray:
+    """Distances as a float array, after checking that they and the mass are positive."""
+    r = np.asarray(r, dtype=np.float64)
+    if not (np.all(r > 0) and mass > 0):
+        raise ValueError(f"every r and the mass must be positive: {r!r}, {mass!r}")
+    return r
 
 
 def _checked_model(model: np.ndarray | list[float]) -> np.ndarray:

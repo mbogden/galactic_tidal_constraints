@@ -453,3 +453,81 @@ def test_fit_view_refuses_what_it_cant_fit():
     on_top[:3] = [0, 0, 2.0]
     with pytest.raises(ValueError, match="sits over the primary"):
         ea.fit_view(np.ones((5, 2)), on_top)
+
+
+# --- One galaxy, at one radius -----------------------------------------------------------------------
+
+FALLS = SimulatorConfig(far_force="inverse_square")
+EXACT = SimulatorConfig(far_force="inverse_square", normalization="total")  # the unit galaxy's mass is exactly 1
+
+
+def test_far_outside_a_galaxy_is_a_point_mass():
+    """Beyond every bit of its mass: rotation sqrt(M / r), escape sqrt(2M / r), and their ratio sqrt(2)."""
+    r = np.array([2.5, 5.0, 9.0, 30.0, 400.0])
+    assert ea.rotation_speed(r, 3.0, EXACT) == pytest.approx(np.sqrt(3.0 / r), rel=1e-6)
+    assert ea.escape_speed(r, 3.0, EXACT) == pytest.approx(np.sqrt(2 * 3.0 / r), rel=1e-5)
+    assert ea.mass_inside(r, 3.0, EXACT) == pytest.approx(3.0, rel=1e-6)
+    # Under Wallin's normalization the galaxy is about 0.5% light, and the ratio is still sqrt(2)
+    assert ea.escape_speed(r, 3.0, WALLIN) / ea.rotation_speed(r, 3.0, WALLIN) == pytest.approx(np.sqrt(2), rel=1e-5)
+    assert ea.mass_inside(30.0, 1.0, WALLIN) == pytest.approx(0.9955, abs=5e-4)
+    assert ea.rotation_speed(30.0, 1.0, WALLIN) ** 2 * 30.0 == pytest.approx(ea.mass_inside(30.0, 1.0, WALLIN), rel=1e-6)
+
+
+def test_inside_a_galaxy_matches_the_physics_docs_table():
+    """docs/spam_physics.md's table of the default unit galaxy: mass inside r, and the rotation speed."""
+    r = np.array([0.1, 0.3, 0.5, 1.0, 2.0, 5.0])
+    assert ea.mass_inside(r, 1.0) == pytest.approx([0.08, 0.31, 0.53, 0.85, 1.00, 1.00], abs=0.006)
+    assert ea.rotation_speed(r, 1.0, FALLS) == pytest.approx([0.90, 1.02, 1.03, 0.92, 0.71, 0.45], abs=0.006)
+    # The pull is the mass inside over r**2 (to the table's steps, coarsest near the center)
+    speed = ea.rotation_speed(r, 1.0, FALLS)
+    assert speed**2 * r == pytest.approx(ea.mass_inside(r, 1.0, FALLS), rel=0.025)
+
+
+def test_galaxy_quantities_scale_with_mass_and_follow_the_definitions():
+    r = np.array([0.2, 0.7, 1.5, 6.0])
+    assert ea.rotation_speed(r, 4.0, FALLS) == pytest.approx(2 * ea.rotation_speed(r, 1.0, FALLS))
+    assert ea.escape_speed(r, 4.0, FALLS) == pytest.approx(2 * ea.escape_speed(r, 1.0, FALLS))
+    assert ea.mass_inside(r, 4.0, FALLS) == pytest.approx(4 * ea.mass_inside(r, 1.0, FALLS))
+    assert ea.turning_rate(r, 4.0, FALLS) == pytest.approx(ea.rotation_speed(r, 4.0, FALLS) / r)
+    assert ea.rotation_speed(r, 2.0, FALLS) == pytest.approx(np.sqrt(2.0 * sim.force(r, FALLS) * r))
+    # Shapes follow r; a single distance gives a single value
+    assert ea.escape_speed(r.reshape(2, 2), 1.0, FALLS).shape == (2, 2)
+    assert float(ea.escape_speed(0.7, 1.0, FALLS)) == pytest.approx(ea.escape_speed(r, 1.0, FALLS)[1])
+    # Deeper in, a particle needs more speed to leave, and more than its orbit has
+    escape = ea.escape_speed(r, 1.0, FALLS)
+    assert np.all(np.diff(escape) < 0) and np.all(escape > ea.rotation_speed(r, 1.0, FALLS))
+
+
+def test_escape_speed_takes_the_force_as_falling_whatever_far_force_says():
+    """Wallin's far force stops falling at r = 10, where nothing would escape; the escape speed ignores it."""
+    r = np.array([0.5, 3.0, 25.0])
+    assert ea.escape_speed(r, 2.0, CONFIG) == pytest.approx(ea.escape_speed(r, 2.0, FALLS), rel=1e-12)
+    assert ea.rotation_speed(25.0, 2.0, CONFIG) > 2 * ea.rotation_speed(25.0, 2.0, FALLS)  # the rotation speed doesn't
+
+
+def test_two_escape_speeds_make_the_parabolic_speed():
+    """The pull between two centers is the sum of each galaxy's on a unit mass, so the squares add."""
+    squares = ea.escape_speed(1.5, 2.0, FALLS, 1) ** 2 + ea.escape_speed(1.5, 3.0, FALLS, 2) ** 2
+    assert ea.parabolic_speed(1.5, 2.0, 3.0, FALLS) ** 2 == pytest.approx(squares, rel=1e-12)
+
+
+def test_galaxy_quantities_follow_the_galaxys_size():
+    """A galaxy twice the size is the same profile stretched: M(<r) = M m(r / 2), slower and less bound inside."""
+    big = replace(FALLS, r_half1=2 * sim.half_mass_radius(FALLS))
+    r = np.array([0.2, 0.6, 1.0, 3.0])
+    assert ea.mass_inside(r, 1.0, big) == pytest.approx(ea.mass_inside(r / 2, 1.0, FALLS))
+    assert ea.rotation_speed(r, 1.0, big) == pytest.approx(ea.rotation_speed(r / 2, 1.0, FALLS) / np.sqrt(2), rel=1e-9)
+    assert ea.escape_speed(r, 1.0, big) == pytest.approx(ea.escape_speed(r / 2, 1.0, FALLS) / np.sqrt(2), rel=1e-5)
+    # Only the primary was resized
+    assert ea.rotation_speed(r, 1.0, big, galaxy=2) == pytest.approx(ea.rotation_speed(r, 1.0, FALLS))
+    assert ea.mass_inside(r, 1.0, big, galaxy=2) == pytest.approx(ea.mass_inside(r, 1.0, FALLS))
+
+
+def test_galaxy_quantities_refuse_bad_inputs():
+    for function in (ea.rotation_speed, ea.turning_rate, ea.escape_speed, ea.mass_inside):
+        with pytest.raises(ValueError, match="positive"):
+            function(0.0, 1.0)
+        with pytest.raises(ValueError, match="positive"):
+            function(1.0, -1.0)
+        with pytest.raises(ValueError, match="galaxy must be 1 or 2"):
+            function(1.0, 1.0, FALLS, 3)

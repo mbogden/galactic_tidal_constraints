@@ -55,6 +55,10 @@ A model has a clock zero and a frame. The functions change one at a time.
 | `parabolic_speed(distance, mass1, mass2, config)` | The speed of a pass that would just escape, a number. Needs `far_force="inverse_square"` |
 | `with_lead(model, config, lead_factor=10)` | `(config, info)`: the config with a fixed start one lead before the model's moca, and a dict saying where that is |
 | `fit_view(particles, model, size=128, hold=99.6, margin=1.08, shift_left=0.08)` | `(centers, limits)`: the two center pixels for `ImageConfig` so that every moment fits, and the part of the frame shown |
+| `rotation_speed(r, mass, config, galaxy=1)` | The speed of a circular orbit at each distance r from one galaxy's center |
+| `turning_rate(r, mass, config, galaxy=1)` | Radians per unit time on that orbit: the rotation speed / r |
+| `escape_speed(r, mass, config, galaxy=1)` | The speed needed at r to leave the galaxy for good. Always with the 1/r² force past the edge |
+| `mass_inside(r, mass, config, galaxy=1)` | The galaxy's mass within r |
 
 Every function that moves along the orbit takes the `SimulatorConfig`. The path depends on the mass
 model, `lnl`, `far_force` and the start, so a moment on it means something only with those settings.
@@ -191,3 +195,31 @@ image = {"width": 128, "height": 128, **centers}                               #
   farthest tail particles fall outside. `margin` widens the view around them.
 - `limits` is `(x_low, x_high, y_low, y_high)`: the image's edges in the model's frame, for drawing
   the same view with another tool.
+
+## One galaxy, at one radius
+Four small functions for a single galaxy, the ingredients of the tidal predictors. Each takes distances
+of any shape and returns values of the same shape.
+
+```python
+config = sim.SimulatorConfig(far_force="inverse_square")
+r = np.array([0.5, 1.0, 5.0])
+ea.rotation_speed(r, 1.0, config)   # [1.028, 0.923, 0.447]
+ea.turning_rate(r, 1.0, config)     # [2.056, 0.923, 0.089]
+ea.escape_speed(r, 1.0, config)     # [1.814, 1.393, 0.632]
+ea.mass_inside(r, 1.0, config)      # [0.530, 0.853, 1.000]
+```
+
+- **They read SPAM's own force** (`sim.force`) and mass table (`sim.mass_profile`), so they follow the
+  mass model settings and each galaxy's size (`galaxy=1` uses `r_half1`, `galaxy=2` uses `r_half2`)
+  with no special handling. The rotation speed inside the disk is the speed SPAM starts that galaxy's
+  disk particles with.
+- **The escape speed always takes the force as 1/r² past the galaxy's edge,** whatever the config's
+  `far_force`. With `"wallin"` the force stops falling at r = 10, the sum from r outward has no end and
+  nothing escapes. Inside r = 10 the two settings agree to 0.08%, so this is the escape speed the
+  galaxy would have on its own. The rotation speed does follow `far_force`.
+- **Far outside,** the rotation speed is √(M / r), the escape speed √(2M / r) and their ratio √2
+  (tested to 1 part in 100,000). Under Wallin's normalization M is about 0.5% short of `mass`.
+- **Inside,** the pull is the mass inside over r² to within the table's steps: 2% at r = 0.1, 0.1% at
+  the edge.
+- **The two escape speeds make the parabolic speed:** `parabolic_speed(d, m1, m2)`² is
+  `escape_speed(d, m1, galaxy=1)`² + `escape_speed(d, m2, galaxy=2)`².
