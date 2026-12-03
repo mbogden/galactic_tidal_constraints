@@ -36,13 +36,13 @@ original code:
   package at the commit pinned in `pyproject.toml`
 
 ## Install
-The project runs inside its image, [`ogdenm12/gtc-base-image:v4`](https://hub.docker.com/r/ogdenm12/gtc-base-image)
+The project runs inside its image, [`ogdenm12/gtc-base-image:v5`](https://hub.docker.com/r/ogdenm12/gtc-base-image)
 (recipe: [docker/Dockerfile](docker/Dockerfile)). It has Python, uv, gfortran, OpenMPI 4.1.6 and
 every library `uv.lock` pins (`jspam` included), so nothing is installed: the image's `python` runs
 this package straight from your checkout. Use Docker on your own machine and Apptainer on clusters
 ([docs/guides/running_on_babbage.md](docs/guides/running_on_babbage.md)). From the repo's root:
 ```bash
-docker run --rm -it -v "$PWD:/src:ro" ogdenm12/gtc-base-image:v4 bash -lc \
+docker run --rm -it -v "$PWD:/src:ro" ogdenm12/gtc-base-image:v5 bash -lc \
   "cp -r /src /work && cd /work && export PYTHONPATH=/work/src && bash"
 ```
 The repo is mounted read-only and copied into the container, so nothing is written to your checkout.
@@ -128,7 +128,7 @@ tests/               pytest tests
 ## Tests
 In the image, from the repo's root:
 ```bash
-docker run --rm -v "$PWD:/src:ro" ogdenm12/gtc-base-image:v4 bash -lc \
+docker run --rm -v "$PWD:/src:ro" ogdenm12/gtc-base-image:v5 bash -lc \
   "cp -r /src /work && cd /work && PYTHONPATH=src python -m pytest"
 ```
 Inside a running container:

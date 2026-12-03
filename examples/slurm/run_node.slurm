@@ -24,7 +24,7 @@
 #SBATCH --time=04:00:00
 #SBATCH --output=/home/%u/galStuff/logs/%x-%j.log
 
-SIF=${SIF:-$HOME/galStuff/images/gtc-base-image-v4.sif}
+SIF=${SIF:-$HOME/galStuff/images/gtc-base-image-v5.sif}
 REPO=${REPO:-$HOME/galStuff/galactic_tidal_constraints}
 MODULES="apptainer gnu12/12.4.0 openmpi4/4.1.6"
 

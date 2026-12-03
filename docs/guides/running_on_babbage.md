@@ -6,7 +6,7 @@ image. Other Slurm clusters with Apptainer work the same way, with their own mod
 What `simr` does with its inputs, and what it writes, is in [modules/simr.md](../modules/simr.md).
 
 ## How it fits together
-- **The image** (`gtc-base-image:v4`, pulled as an Apptainer `.sif`) has the tools (Python 3.12,
+- **The image** (`gtc-base-image:v5`, pulled as an Apptainer `.sif`) has the tools (Python 3.12,
   gfortran, OpenMPI 4.1.6, the same version as Babbage's, `uv` and git) and every library `uv.lock`
   pins: `jspam` (at the commit pinned in `pyproject.toml`), `mpi4py`, numpy and the rest.
 - **This package** is read from the clone. The job scripts put the clone's `src/` on `PYTHONPATH`, so
@@ -37,8 +37,8 @@ git clone https://github.com/mbogden/galactic_tidal_constraints.git
 
 **2. Pull the image** as a small job, not on the login node:
 ```bash
-cd ~/galStuff/images && sbatch -p interactive-cpu -c 4 -t 30 -J gtc-v4-pull -o pull-%j.log \
-  --wrap 'module load apptainer; apptainer pull gtc-base-image-v4.sif docker://ogdenm12/gtc-base-image:v4'
+cd ~/galStuff/images && sbatch -p interactive-cpu -c 4 -t 30 -J gtc-v5-pull -o pull-%j.log \
+  --wrap 'module load apptainer; apptainer pull gtc-base-image-v5.sif docker://ogdenm12/gtc-base-image:v5'
 ```
 
 That's all: the image has the libraries, and changes to this package's own code need only a
@@ -76,7 +76,7 @@ Run these from the experiment's folder, so relative paths (`models.txt`, `runs`)
 two variables first:
 ```bash
 REPO=~/galStuff/galactic_tidal_constraints
-export SIF=~/galStuff/images/gtc-base-image-v4.sif
+export SIF=~/galStuff/images/gtc-base-image-v5.sif
 ```
 `sbatch` passes your environment into the job, so `run_node.slurm` uses this image.
 

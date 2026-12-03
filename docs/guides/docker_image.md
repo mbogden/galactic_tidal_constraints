@@ -9,13 +9,13 @@ The image holds the tools and every library `uv.lock` pins (`jspam` included), b
 it is read from your checkout, so a code change never needs a new image. The image's `python` runs
 it with `PYTHONPATH=src`, with no install step:
 ```bash
-docker run --rm -v "$PWD:/src:ro" ogdenm12/gtc-base-image:v4 bash -lc   "cp -r /src /work && cd /work && PYTHONPATH=src python -m pytest"
+docker run --rm -v "$PWD:/src:ro" ogdenm12/gtc-base-image:v5 bash -lc   "cp -r /src /work && cd /work && PYTHONPATH=src python -m pytest"
 ```
 `uv sync` inside the image still works, and builds a separate environment from the checkout's own
 `uv.lock`. Use it when your `uv.lock` has moved past the image's (below).
 
 ## What's in it
-`v4`, the current tag. CPU only.
+`v5`, the current tag. CPU only.
 
 | | |
 |---|---|
@@ -51,7 +51,7 @@ Docker volume:
 ```bash
 docker run --rm -it -v "$PWD:/work" -w /work \
   -v gtc-venv:/venv -e UV_PROJECT_ENVIRONMENT=/venv -e VIRTUAL_ENV=/venv \
-  ogdenm12/gtc-base-image:v4 bash
+  ogdenm12/gtc-base-image:v5 bash
 ```
 Then, inside:
 ```bash
@@ -75,7 +75,7 @@ Start JupyterLab in the same setup, publishing its port to your machine only:
 ```bash
 docker run --rm -it -p 127.0.0.1:8888:8888 -v "$PWD:/work" -w /work \
   -v gtc-venv:/venv -e UV_PROJECT_ENVIRONMENT=/venv -e VIRTUAL_ENV=/venv \
-  ogdenm12/gtc-base-image:v4 bash -lc \
+  ogdenm12/gtc-base-image:v5 bash -lc \
   "uv sync --group notebook && uv run jupyter lab --ip 0.0.0.0 --no-browser --allow-root"
 ```
 Open the `http://127.0.0.1:8888/lab?token=...` address it prints. `--ip 0.0.0.0` lets Docker reach
@@ -87,7 +87,7 @@ Mount a data folder too, and give `simr` an output inside it:
 ```bash
 docker run --rm -v "$PWD:/work" -w /work -v ../data:/data \
   -v gtc-venv:/venv -e UV_PROJECT_ENVIRONMENT=/venv -e VIRTUAL_ENV=/venv \
-  ogdenm12/gtc-base-image:v4 bash -lc \
+  ogdenm12/gtc-base-image:v5 bash -lc \
   "uv sync && uv run python -m galactic_tidal_constraints.simr --models /data/my-exp/models.txt --output /data/my-exp/runs"
 ```
 Use an absolute path for the data folder if your Docker doesn't accept relative ones.
@@ -103,14 +103,14 @@ Apptainer runs as your own user, so clusters don't need it.
 ## Run it with Apptainer (clusters)
 Pull the image into a `.sif` file, named `<image>-<tag>.sif`:
 ```bash
-apptainer pull gtc-base-image-v4.sif docker://ogdenm12/gtc-base-image:v4
+apptainer pull gtc-base-image-v5.sif docker://ogdenm12/gtc-base-image:v5
 ```
 Then build the repo's environment inside it and run through the job scripts: Babbage's steps,
 modules and pitfalls are in [running_on_babbage.md](running_on_babbage.md).
 
 ## Check an image
 ```bash
-docker run --rm ogdenm12/gtc-base-image:v4 bash /opt/gtc/checks/run_all.sh
+docker run --rm ogdenm12/gtc-base-image:v5 bash /opt/gtc/checks/run_all.sh
 ```
 It builds a small Fortran extension with f2py (standing in for `jspam`'s build) and runs an MPI
 exchange on 2 ranks; it ends with `ALL PASS`. On Babbage, `docker/checks/babbage.slurm` runs the
