@@ -344,3 +344,112 @@ def test_from_moca_model_gives_any_viewpoint_at_any_time():
     assert np.linalg.norm(edge_on[:3]) == pytest.approx(np.linalg.norm(ea.model_at(IDEAL, 1.0, WALLIN)[:3]))
     assert edge_on[2] == pytest.approx(ea.model_at(IDEAL, 1.0, WALLIN)[1], abs=1e-9)  # the orbit's y is the line of sight
     assert spins(edge_on)[0] @ [0, 0, 1] == pytest.approx(0, abs=1e-9)  # a flat disk, seen edge-on
+
+
+# --- Running and picturing ---------------------------------------------------------------------------
+
+from galactic_tidal_constraints.simr import image_creator as img  # noqa: E402
+
+
+@pytest.mark.parametrize("model, config", [(MODEL, CONFIG), (FAST, CONFIG), (CLOSE, WALLIN)])
+def test_with_lead_is_the_simulators_pass_start_on_an_ordinary_model(model, config):
+    led, info = ea.with_lead(model, config)
+    assert led == replace(config, start=info["start"])
+    assert info["start"] == pytest.approx(sim.get_timing(model, config)["t_start"], abs=sim.TIME_STEP)
+    moca = ea.find_moca(model, config)
+    assert (info["t_moca"], info["moca_distance"], info["moca_speed"]) == (moca["t"], moca["distance"], moca["speed"])
+    assert info["lead"] == pytest.approx(10 * model[8] / moca["speed"], abs=sim.TIME_STEP)
+    assert info["lead"] == pytest.approx(info["t_moca"] - info["start"]) and not info["guard"]
+    assert info["separation_rout1"] == pytest.approx(info["separation"] / model[8])
+    assert info["separation_rout2"] == pytest.approx(info["separation"] / model[9])
+
+
+def test_with_lead_finds_a_moca_models_moca_at_t_0():
+    """Where start="pass" finds nothing (or an earlier pass), the start is one lead before t = 0."""
+    led, info = ea.with_lead(IDEAL, WALLIN)
+    assert info["t_moca"] == 0 and info["moca_distance"] == IDEAL[0] and info["moca_speed"] == IDEAL[4]
+    assert info["start"] == pytest.approx(-10 * IDEAL[8] / IDEAL[4], abs=sim.TIME_STEP) and not info["guard"]
+    assert sim.get_timing(IDEAL, led)["t_start"] == info["start"]
+    assert 5 < info["separation_rout1"] < 10
+
+
+@pytest.mark.parametrize("model, config", [(MODEL, CONFIG), (CLOSE, WALLIN)])
+def test_with_lead_starts_a_model_and_its_moca_model_at_the_same_moment(model, config):
+    moca, rotation, t_moca = ea.to_moca_model(model, config)
+    start, moca_start = ea.with_lead(model, config)[1]["start"], ea.with_lead(moca, config)[1]["start"]
+    assert moca_start == pytest.approx(start - t_moca, abs=1e-9)
+    # The two runs start from the same place: the moca model's start, turned back, is the model's
+    there = sim.simulate_orbit(model, ea.with_lead(model, config)[0])[0, :6]
+    here = sim.simulate_orbit(moca, ea.with_lead(moca, config)[0])[0, :6]
+    assert here[:3] @ rotation == pytest.approx(there[:3], abs=1e-5)
+    assert here[3:] @ rotation == pytest.approx(there[3:], abs=1e-5)
+
+
+def test_with_lead_stops_at_the_turning_point_before_an_earlier_flyby():
+    """MODEL is bound: its pass before the last is near t = -23. A very long lead stops where the pair was
+    farthest apart in between."""
+    earlier = sim.find_passes(MODEL, CONFIG)[1]["t"]
+    led, info = ea.with_lead(MODEL, CONFIG, lead_factor=200.0)
+    assert info["guard"] and earlier < info["start"] < info["t_moca"]
+    path = sim.search_orbit(MODEL, CONFIG)
+    between = path[(path[:, 6] > earlier) & (path[:, 6] < info["t_moca"])]
+    assert info["separation"] == pytest.approx(np.linalg.norm(between[:, :3], axis=1).max(), abs=1e-9)
+    assert info["lead"] < 200 * MODEL[8] / info["moca_speed"]
+
+
+def test_with_lead_needs_a_moca_and_a_positive_lead():
+    before = ea.model_at(FAST, ea.find_moca(FAST, CONFIG)["t"] - 1.0, CONFIG)
+    with pytest.raises(ValueError, match="no moca"):
+        ea.with_lead(before, CONFIG)
+    with pytest.raises(ValueError, match="lead_factor"):
+        ea.with_lead(MODEL, CONFIG, lead_factor=0.0)
+
+
+def test_fit_view_holds_the_particles_with_the_primary_on_the_middle_row():
+    rng = np.random.default_rng(3)
+    particles = rng.uniform([-3.0, -1.0, 0], [5.0, 2.0, 1], size=(4, 500, 3))  # x from -3 to 5, y from -1 to 2
+    centers, (x_low, x_high, y_low, y_high) = ea.fit_view(particles, IDEAL, hold=100.0, margin=1.0, shift_left=0.0)
+    assert (x_high - x_low) == pytest.approx(y_high - y_low) and y_high == pytest.approx(-y_low)
+    assert (x_low, x_high) == pytest.approx((particles[..., 0].min(), particles[..., 0].max()))  # x sets the size here
+    config = img.ImageConfig(**centers)
+    # The limits are the image's edges, the primary is on the middle row and nothing is turned
+    corners = img.to_pixels(np.array([[x_low, y_high, 0], [x_high, y_low, 0], [0, 0, 0], IDEAL[:3], [1.0, 0, 0]]), IDEAL, config)
+    assert corners[0] == pytest.approx([-0.5, -0.5]) and corners[1] == pytest.approx([127.5, 127.5])
+    assert corners[2] == pytest.approx(centers["primary_center"]) and corners[2][1] == pytest.approx(63.5)
+    assert corners[3] == pytest.approx(centers["secondary_center"])
+    assert corners[4] - corners[2] == pytest.approx([128 / (x_high - x_low), 0])
+
+
+def test_fit_view_margin_shift_and_hold():
+    rng = np.random.default_rng(3)
+    particles = rng.uniform([-3.0, -1.0], [5.0, 2.0], size=(2000, 2))
+    plain = ea.fit_view(particles, IDEAL, hold=100.0, margin=1.0, shift_left=0.0)[1]
+    wide = ea.fit_view(particles, IDEAL, hold=100.0, margin=1.25, shift_left=0.0)[1]
+    assert wide[1] - wide[0] == pytest.approx(1.25 * (plain[1] - plain[0]))
+    shifted = ea.fit_view(particles, IDEAL, hold=100.0, margin=1.0, shift_left=0.1)[1]
+    assert shifted[0] - plain[0] == pytest.approx(0.1 * (plain[1] - plain[0]))  # the view moves right: things draw left
+    assert ea.fit_view(particles, IDEAL, hold=90.0, margin=1.0, shift_left=0.0)[1][1] < plain[1]
+    # A tall cloud sets the size by how far it reaches from the primary's row
+    tall = ea.fit_view(particles * [0.1, 4.0], IDEAL, hold=100.0, margin=1.0, shift_left=0.0)[1]
+    assert tall[3] == pytest.approx(np.abs(particles[:, 1] * 4.0).max())
+
+
+def test_fit_view_keeps_a_tilted_models_own_axes():
+    """For a model that isn't a moca model the secondary isn't level with the primary, and nothing is turned."""
+    particles = np.random.default_rng(3).uniform(-20, 20, size=(300, 2))
+    centers, _ = ea.fit_view(particles, MODEL)
+    config = img.ImageConfig(**centers)
+    pixels = img.to_pixels(np.array([[0, 0, 0.0], [1.0, 0, 0], [0, 1.0, 0]]), MODEL, config)
+    assert (pixels[1] - pixels[0])[1] == pytest.approx(0, abs=1e-9) and (pixels[1] - pixels[0])[0] > 0  # x to the right
+    assert (pixels[2] - pixels[0])[0] == pytest.approx(0, abs=1e-9) and (pixels[2] - pixels[0])[1] < 0  # y up
+
+
+def test_fit_view_refuses_what_it_cant_fit():
+    with pytest.raises(ValueError, match="particles"):
+        ea.fit_view(np.empty((0, 2)), IDEAL)
+    with pytest.raises(ValueError, match="no extent"):
+        ea.fit_view(np.zeros((5, 2)), IDEAL)
+    on_top = IDEAL.copy()
+    on_top[:3] = [0, 0, 2.0]
+    with pytest.raises(ValueError, match="sits over the primary"):
+        ea.fit_view(np.ones((5, 2)), on_top)

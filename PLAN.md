@@ -306,7 +306,7 @@ how-to guides.
 | `docs/modules/derived.md` | The Derived stage: derived or metric, the registry, each method | Exists (the methods; not yet in `simr`) |
 | `docs/modules/tng.md` | The TNG readers: the target table and a target archive, and what their stored values are | Exists |
 | `docs/modules/gzm.md` | The Galaxy Zoo: Mergers module: downloading the models, choosing sets to simulate | Exists |
-| `docs/modules/encounter_analysis.md` | The encounter helper: frames, a model at another time, the moment of closest approach | Exists (frames, clocks, the moca model) |
+| `docs/modules/encounter_analysis.md` | The encounter helper: frames, a model at another time, the moment of closest approach | Exists |
 | `docs/modules/<module>.md` | The same for each later module | With the module or after it |
 | `docs/guides/running_spam.md` | Compile and run SPAM itself, from Python or as the Fortran program | Exists |
 | `docs/guides/running_on_babbage.md` | A how-to for setting up an experiment and launching runs on Babbage | Exists (CPU only) |

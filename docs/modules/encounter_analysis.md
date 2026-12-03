@@ -53,6 +53,8 @@ A model has a clock zero and a frame. The functions change one at a time.
 | `viewpoint_rotation(view_tilt, view_longitude, roll)` | `(3, 3)` rotation from a moca model's frame to the seen frame |
 | `viewpoint_angles(rotation)` | `(view_tilt, view_longitude, roll)` in degrees: the inverse |
 | `parabolic_speed(distance, mass1, mass2, config)` | The speed of a pass that would just escape, a number. Needs `far_force="inverse_square"` |
+| `with_lead(model, config, lead_factor=10)` | `(config, info)`: the config with a fixed start one lead before the model's moca, and a dict saying where that is |
+| `fit_view(particles, model, size=128, hold=99.6, margin=1.08, shift_left=0.08)` | `(centers, limits)`: the two center pixels for `ImageConfig` so that every moment fits, and the part of the frame shown |
 
 Every function that moves along the orbit takes the `SimulatorConfig`. The path depends on the mass
 model, `lnl`, `far_force` and the start, so a moment on it means something only with those settings.
@@ -118,8 +120,7 @@ In the orbit frame at the moca the secondary sits on the x axis and moves along 
 - **Every moca model's t = 0 is its moca,** so one list of snapshot times means the same thing for
   each of them.
 - **Running one needs a fixed start.** Its pass is at t = 0, the edge of the simulator's search, so
-  `start="pass"` finds no pass there (or finds an earlier one). Give `SimulatorConfig.start` a negative
-  time.
+  `start="pass"` finds no pass there (or finds an earlier one). `with_lead` gives the start.
 - **The return trip** (`to_moca_model` then `from_moca_model`) gives the model back to the same gap as
   `model_at`'s there and back: about 1e-13 for a wide pass, 2e-9 for the close CHAR-1 target with
   `lnl` = 0.001. Disk angles come back in SPAM's ranges.
@@ -144,3 +145,49 @@ with `to_moca_model`, the viewpoint is the returned rotation's transpose. `from_
 SPAM's orbit keeps exactly this speed at every distance (tested to 1 part in 10,000 out to r = 24).
 With friction it holds only where it is set: the pair arrives faster and leaves slower. With Wallin's
 far force the pull never falls past r = 10 and nothing escapes, so the function refuses it.
+
+## Running a model: `with_lead`
+```python
+led, info = ea.with_lead(moca, config)       # config with start = info["start"]
+info   # {"t_moca": 0.0, "moca_distance": 1.545, "moca_speed": 2.328, "lead": 3.318, "start": -3.318,
+       #  "guard": False, "separation": 5.25, "separation_rout1": 6.80, "separation_rout2": 6.80}
+request = {"simulator": {**dataclasses.asdict(led), "n1": 4000, "n2": 4000},
+           "snapshots": {"times": [info["start"], 0.0, 2.0]}, ...}
+```
+
+- **The lead** is `lead_factor` × `rout1` / moca speed: the time to cover that many disk radii at the
+  moca speed. It is the simulator's own rule for `start="pass"`, and on an ordinary model `with_lead`
+  gives the same start, to within a step.
+- **A moca model's moca is found at t = 0.** A model that is at its closest approach, by the rule
+  `sim.find_passes` uses, has its moca now. Otherwise it is the most recent pass.
+- **The guard.** Going back from the moca, the start stops at the farthest point since the pass before,
+  so a bound pair's earlier flyby stays out of the run. It also stops at the end of the backward trace,
+  t = −30. `info["guard"]` says when either moved the start.
+- **The same moment for every clock.** A model and its moca model get starts that differ by exactly
+  the moca's time, so both runs begin at the same place.
+- **The lead uses `rout1` only.** `info["separation_rout1"]` and `"separation_rout2"` give the distance
+  at the start in units of each disk's radius, so a short lead for a large secondary can be seen.
+- **One start per model.** `simr` gives every model the same simulator entries, so models with
+  different leads need separate runs, or one shared start: the earliest of theirs.
+
+## Picturing a run: `fit_view`
+`simr` sizes an image by where the secondary is at t = 0, which for a moca model is the moca distance:
+a close pass would fill the picture. `fit_view` picks `ImageConfig`'s two center pixels so that every
+moment of a run fits instead.
+
+```python
+quick, _ = sim.simulate_snapshots(moca, times, replace(led, n1=400, n2=400))   # few particles are enough
+centers, limits = ea.fit_view(quick[:, :-1], moca)                             # leave the center row out
+image = {"width": 128, "height": 128, **centers}                               # a request's image section
+```
+
+- **Nothing is turned.** The model's x stays to the right and its y up, so a moca model is drawn in the
+  moca frame: both centers level at the moca, the orbit turning counter-clockwise.
+- **The primary is on the middle row,** so the view reaches as far up as down and every model's x axis
+  is at the same height. That costs some zoom when the particles spread more to one side.
+- **Across,** the view is centered on the particles and then moved so they are drawn `shift_left` of
+  the width left of that (8% by default).
+- **`hold`** is the percentage of the particles' x and y values the view holds (99.6 by default); the
+  farthest tail particles fall outside. `margin` widens the view around them.
+- `limits` is `(x_low, x_high, y_low, y_high)`: the image's edges in the model's frame, for drawing
+  the same view with another tool.

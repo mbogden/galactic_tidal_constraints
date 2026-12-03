@@ -34,6 +34,10 @@ The moca model:
                             a viewpoint as three angles, and back
     parabolic_speed         the speed of a pass that would just escape, from SPAM's own force law
 
+Running and picturing:
+    with_lead               the config to run a model with: a start one lead before its moca
+    fit_view                where the two centers go in an image so that every moment of a run fits
+
 Every function that moves along the orbit takes the `SimulatorConfig`: the path depends on the mass model,
 `lnl`, `far_force` and the start, so a moment on it means something only together with those settings.
 """
@@ -55,6 +59,9 @@ MOCA_NAMES = ("moca_distance", "moca_speed", "mass1", "mass2", "rout1", "rout2",
 
 # `model_at` reaches a later time with a run of the centers that starts this many steps before the model.
 _STEPS_BACK = 10
+
+# `with_lead`'s lead: the time to cover this many rout1 at the moca speed (the simulator's own, for start="pass").
+LEAD_FACTOR = sim.LEAD_FACTOR
 
 
 # --- Frames ------------------------------------------------------------------------------------------
@@ -464,6 +471,126 @@ def parabolic_speed(
     pull = mass1 * sim.force(r, config, galaxy=1) + mass2 * sim.force(r, config, galaxy=2)
     inside = np.sum((pull[1:] + pull[:-1]) / 2 * np.diff(r))
     return float(np.sqrt(2 * (inside + pull[-1] * r[-1])))  # past the grid the pull falls as 1/r**2
+
+
+# --- Running and picturing ---------------------------------------------------------------------------
+
+
+def with_lead(
+    model: np.ndarray | list[float], config: SimulatorConfig = SimulatorConfig(), lead_factor: float = LEAD_FACTOR
+) -> tuple[SimulatorConfig, dict]:
+    """The config to run a model with: the same settings, starting one lead before the model's moca.
+
+    The lead is `lead_factor` x rout1 / moca speed, the time to cover that many disk radii at the moca speed:
+    the simulator's own rule for `start="pass"`. Two things differ from that rule:
+        - A moca model's pass is at t = 0, the edge of the simulator's search, where `start="pass"` finds no
+          pass. Here a model that is at its closest approach (to within a step) has its moca at t = 0.
+        - The start never reaches back past the farthest point since the pass before (the guard), so a
+          slow, bound pair's earlier flyby stays out of the run.
+    The start is a fixed time, so `config.start` and the other start settings aren't used. Stated from the
+    moca, it is the same moment for every model at time t of one encounter.
+
+    Args:
+        model: the 14 inputs, shape (14,).
+        config: the settings to run with.
+        lead_factor: how many rout1 the lead covers at the moca speed. The default is the simulator's, 10.
+
+    Returns:
+        config: `config` with `start` set to the start time (negative).
+        info: "t_moca" (the moca on the model's clock; 0 for a moca model), "moca_distance", "moca_speed",
+            "lead" (the time from the start to the moca), "start", "guard" (True when the turning point, the
+            end of the backward trace, or the need to start before t = 0 shortened or moved the start),
+            "separation" (the distance between the centers at the start), and "separation_rout1",
+            "separation_rout2" (that distance in units of each disk's radius).
+
+    Raises:
+        ValueError: the model has no moca (`find_moca`), or `lead_factor` isn't positive.
+    """
+    model = _checked_model(model)
+    if not lead_factor > 0:
+        raise ValueError(f"lead_factor must be positive: {lead_factor!r}")
+    path = sim.search_orbit(model, config)
+    distance = np.linalg.norm(path[:, :3], axis=1)
+    ahead = np.linalg.norm(model_at(model, sim.TIME_STEP, config)[:3])
+    if distance[1] > distance[0] <= ahead:  # at its closest now, by the rule `find_passes` uses
+        row = 0
+    else:
+        row = int(round(-find_moca(model, config)["t"] / sim.TIME_STEP))
+    t_moca, speed = float(path[row, 6]), float(np.linalg.norm(path[row, 3:6]))
+    lead = lead_factor * model[PARAM_INDEX["rout1"]] / speed
+    start_row = row + int(round(lead / sim.TIME_STEP))
+    # Going back from the moca the distance grows until the turning point before it, if there is one
+    falling = np.flatnonzero(np.diff(distance[row:]) < 0)
+    last_row = len(path) - 1 if falling.size == 0 else row + int(falling[0])
+    guard = start_row > last_row
+    start_row = max(min(start_row, last_row), 1)  # and a run must start before t = 0
+    guard = guard or start_row == 1 and row == 0 and lead < sim.TIME_STEP
+    start = float(path[start_row, 6])
+    info = {
+        "t_moca": t_moca,
+        "moca_distance": float(distance[row]),
+        "moca_speed": speed,
+        "lead": t_moca - start,
+        "start": start,
+        "guard": bool(guard),
+        "separation": float(distance[start_row]),
+        "separation_rout1": float(distance[start_row] / model[PARAM_INDEX["rout1"]]),
+        "separation_rout2": float(distance[start_row] / model[PARAM_INDEX["rout2"]]),
+    }
+    return replace(config, start=start), info
+
+
+def fit_view(
+    particles: np.ndarray,
+    model: np.ndarray | list[float],
+    size: int = 128,
+    hold: float = 99.6,
+    margin: float = 1.08,
+    shift_left: float = 0.08,
+) -> tuple[dict, tuple[float, float, float, float]]:
+    """Where the two centers go in a square image so that every moment of a run fits.
+
+    The view isn't turned: the model's x stays to the right and its y up, so a moca model is drawn in the
+    moca frame, with the line through both centers at the moca level. The primary is on the middle row, so
+    the view reaches as far up as down, and every model's x axis is at the same height. Across, the view
+    is centered on the particles and then moved so they are drawn `shift_left` of the width left of that.
+
+    Args:
+        particles: positions in the model's frame, shape (moments, rows, 2 or more) or (rows, 2 or more):
+            columns x and y first. Every row counts, so leave out a center row if there is one. A quick
+            run with few particles is enough.
+        model: the 14 inputs the particles were run from. Its secondary must not sit over the primary in
+            x and y (an image is sized by where the secondary is at t = 0).
+        size: the image's width and height in pixels.
+        hold: the view holds this percentage of the particles' x and y values; the farthest fall outside.
+        margin: the view is this many times wider than what it holds.
+        shift_left: how far left of centered the particles are drawn, as a fraction of the width.
+
+    Returns:
+        centers: `{"primary_center": (column, row), "secondary_center": (column, row)}`, for `ImageConfig`
+            (with `width` and `height` both `size`) or a request's `image` section.
+        limits: (x_low, x_high, y_low, y_high), the part of the model's frame the image shows.
+    """
+    model = _checked_model(model)
+    xy = np.asarray(particles, dtype=np.float64)[..., :2].reshape(-1, 2)
+    if xy.size == 0 or not np.isfinite(xy).all():
+        raise ValueError("particles must hold at least one row of finite x and y values")
+    if not (0 < hold <= 100 and margin > 0 and size >= 1):
+        raise ValueError(f"hold must be from 0 to 100, margin positive and size at least 1: {hold!r}, {margin!r}, {size!r}")
+    if not np.hypot(model[0], model[1]) > 0:
+        raise ValueError("the model's secondary sits over the primary in x and y, so no image scale fits")
+    low, high = np.percentile(xy, [(100 - hold) / 2, 100 - (100 - hold) / 2], axis=0)
+    side = margin * max(high[0] - low[0], 2 * max(abs(low[1]), abs(high[1])))
+    if not side > 0:
+        raise ValueError("the particles have no extent")
+    x_low = (low[0] + high[0]) / 2 - side / 2 + shift_left * side
+    y_high = side / 2
+    scale = size / side  # pixels per unit of length
+    primary = (-x_low * scale - 0.5, y_high * scale - 0.5)  # pixel (c, r) covers c - 0.5 to c + 0.5; rows count down
+    secondary = (primary[0] + model[0] * scale, primary[1] - model[1] * scale)
+    centers = {"primary_center": (float(primary[0]), float(primary[1])),
+               "secondary_center": (float(secondary[0]), float(secondary[1]))}
+    return centers, (float(x_low), float(x_low + side), float(y_high - side), float(y_high))
 
 
 def _checked_model(model: np.ndarray | list[float]) -> np.ndarray:
