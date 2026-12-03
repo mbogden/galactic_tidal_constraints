@@ -288,6 +288,61 @@ def best_first(models: list[ZooModel]) -> list[ZooModel]:
     return sorted(models, key=lambda m: (-m.score_value, m.zoo_id))
 
 
+def pass_analytics(source: str | Path, targets: Iterable[str] | None = None, top: int | None = 1,
+                   config=None) -> tuple[list[dict], list[dict]]:
+    """The pass each target's best models describe, by analytics alone: every model's moca model and its
+    tidal predictors (`encounter_analysis.to_moca_model`, `encounter_analysis.predictors`). No particles run.
+
+    Args:
+        source: the folder holding the trimmed `<target>.txt` files (`<data>/source`).
+        targets: the targets to do. None: every one of `TARGETS` with a file in `source`.
+        top: how many of each target's models, best score first (`best_first`). None: all the scored ones.
+        config: the `SimulatorConfig` the orbits are traced with. None: the simulator's defaults. The pass a
+            model describes depends on these settings, so say which were used beside any result.
+
+    Returns:
+        (rows, skipped).
+        rows: one dict per disk, two per model, in target, rank, disk order:
+            "target", "zoo_id", "score", "rank" (1 is the target's best model), "disk" (1 or 2),
+            "gzm_time": the time from the moca to the moment the model describes,
+            the moca model's ten numbers (`encounter_analysis.MOCA_NAMES`) and "radial_speed",
+            the orbit's predictors (`encounter_analysis.ORBIT_PREDICTORS`), the same on both rows,
+            that disk's predictors (`encounter_analysis.DISK_PREDICTORS`).
+        skipped: one dict per model that has no moca or whose predictors can't be measured:
+            "target", "zoo_id", "score", "rank", "reason".
+
+    Raises:
+        ValueError: `top` below 1, or a target with no file in `source`.
+    """
+    from . import encounter_analysis as ea  # here, so the rest of gzm needs no simulator
+    from .simr.simulation import SimulatorConfig
+
+    if top is not None and top < 1:
+        raise ValueError(f"top must be at least 1, got {top}")
+    source = Path(source)
+    config = SimulatorConfig() if config is None else config
+    if targets is None:
+        targets = [target for target in TARGETS if (source / f"{target}.txt").exists()]
+    rows, skipped = [], []
+    for target in targets:
+        path = source / f"{target}.txt"
+        if not path.exists():
+            raise ValueError(f"no model file for target {target}: {path}")
+        for rank, model in enumerate(best_first(read_target(path))[:top], start=1):
+            label = {"target": target, "zoo_id": model.zoo_id, "score": model.score_value, "rank": rank}
+            try:
+                moca, _, t_moca = ea.to_moca_model(np.array(model.parameters, dtype=np.float64), config)
+                found = ea.predictors(moca, config)
+            except ValueError as error:
+                skipped.append({**label, "reason": str(error).splitlines()[0]})
+                continue
+            values = ea.moca_values(moca)
+            for disk in (1, 2):
+                rows.append({**label, "disk": disk, "gzm_time": -t_moca, **values, **found["orbit"],
+                             **found[f"disk{disk}"]})
+    return rows, skipped
+
+
 def simr_config(particles: int | None = 100_000) -> dict:
     """The `simr` config for Galaxy Zoo: Mergers models, with Wallin's settings, as the models were made.
 
