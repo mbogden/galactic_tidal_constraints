@@ -680,3 +680,20 @@ def test_thresholds_name_real_predictors():
         assert row["predictor"] in names and row["value"] > 0 and row["source"]
     values = [row["value"] for row in ea.THRESHOLDS if row["predictor"] == "S"]
     assert values == [0.070, 0.081]
+
+
+def test_predictors_keep_the_dynamic_symmetry():
+    """Masses x k with speeds x sqrt(k) is the same encounter run at another pace (West et al. 2023's dynamic
+    symmetry): every predictor without units stays, and times shrink by sqrt(k)."""
+    model = ea.moca_model(1.4, 2.6, 2.0, 1.5, 0.8, 0.6, 30.0, 10.0, 140.0, 200.0)
+    base = ea.predictors(model, WALLIN)  # with friction: it scales the same way
+    k = 4.0
+    scaled = model * np.array([1, 1, 1, 2, 2, 2, k, k, 1, 1, 1, 1, 1, 1.0])
+    found = ea.predictors(scaled, WALLIN)
+    kept = ("tilt", "turn", "P", "S", "alpha", "signed_alpha", "impulse_over_rotation", "binding_depth", "reach")
+    for disk in ("disk1", "disk2"):
+        assert [found[disk][name] for name in kept] == pytest.approx([base[disk][name] for name in kept], rel=1e-4)
+        for name in ("rotation_speed", "turning_rate", "escape_speed", "impulse"):
+            assert found[disk][name] == pytest.approx(2 * base[disk][name], rel=1e-4)
+    assert found["orbit"]["orbit_shape"] == pytest.approx(base["orbit"]["orbit_shape"], rel=1e-4)
+    assert found["orbit"]["sweep_time"] == pytest.approx(base["orbit"]["sweep_time"] / 2, rel=1e-4)
