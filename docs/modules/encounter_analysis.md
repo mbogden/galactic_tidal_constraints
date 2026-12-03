@@ -13,6 +13,13 @@ moca = ea.find_moca(model, config)                  # {"t": -2.914, "distance": 
 at_moca = ea.model_at(model, moca["t"], config)     # the same encounter, with its t = 0 at the moca
 R = ea.orbit_frame_rotation(at_moca[:3], at_moca[3:6])
 in_orbit_frame = ea.rotate_model(at_moca, R)        # secondary on +x, moving along +y
+
+moca, R, t_moca = ea.to_moca_model(model, config)   # the four lines above, in one call
+ea.moca_values(moca)                                # {"moca_distance": 5.42, "moca_speed": 7.45, ..., "tilt1": ...}
+back = ea.from_moca_model(moca, R, -t_moca, config) # the model again
+
+speed = ea.parabolic_speed(1.5, 2.0, 2.0, config)   # needs far_force="inverse_square"
+ideal = ea.moca_model(1.5, speed, 2.0, 2.0, 0.75, 0.75)   # two flat disks, a parabolic pass
 ```
 
 ## Terms
@@ -24,6 +31,8 @@ in_orbit_frame = ea.rotate_model(at_moca, R)        # secondary on +x, moving al
 | moca | The moment of closest approach of a pass; here the most recent one before t = 0 |
 | model at time t | The same encounter with the clock moved so that t becomes 0. Same frame, same galaxies, same disks |
 | orbit frame | x toward the secondary, z along the orbit's axis (position × velocity), y completing them, taken at one moment |
+| moca model | The model at its moca, written in the orbit frame there: t = 0 is the moca, the secondary is on +x and moves along +y |
+| viewpoint | The rotation from a moca model's frame to the frame a model was given in (the sky's, for a target) |
 
 A model has a clock zero and a frame. The functions change one at a time.
 
@@ -37,6 +46,13 @@ A model has a clock zero and a frame. The functions change one at a time.
 | `disk_angles(spin)` | `(phi, theta)` in degrees from a spin direction: the inverse. `tng.disk_angles` is this function |
 | `model_at(model, t, config)` | The model at time t, `(14,)`, for t from −30 to 30 |
 | `find_moca(model, config)` | `{"t", "distance", "speed"}` of the most recent pass's closest approach. No pass back to t = −30: `ValueError` |
+| `to_moca_model(model, config)` | `(moca_model, rotation, t_moca)`: the model's moca model `(14,)`, the `(3, 3)` rotation applied, and the moca's time on the model's clock |
+| `from_moca_model(moca_model, rotation, t, config)` | The way back, `(14,)`: the moca model at time t, turned by the rotation's transpose |
+| `moca_model(moca_distance, moca_speed, mass1, mass2, rout1, rout2, tilt1=0, turn1=0, tilt2=0, turn2=0)` | A moca model `(14,)` built from its ten numbers, checked |
+| `moca_values(moca_model)` | The ten numbers by name (`MOCA_NAMES`), plus `"radial_speed"`. Not a moca model: `ValueError` |
+| `viewpoint_rotation(view_tilt, view_longitude, roll)` | `(3, 3)` rotation from a moca model's frame to the seen frame |
+| `viewpoint_angles(rotation)` | `(view_tilt, view_longitude, roll)` in degrees: the inverse |
+| `parabolic_speed(distance, mass1, mass2, config)` | The speed of a pass that would just escape, a number. Needs `far_force="inverse_square"` |
 
 Every function that moves along the orbit takes the `SimulatorConfig`. The path depends on the mass
 model, `lnl`, `far_force` and the start, so a moment on it means something only with those settings.
@@ -60,7 +76,7 @@ Where the centers come from:
 | t | Source |
 |---|---|
 | before 0 | The path SPAM traces backward from the model (`sim.search_orbit`). The result traces back along that same path, bit for bit, so it has the same earlier history |
-| after 0 | A run of the centers from the config's start, forward through the model's own moment and on (`sim.simulate_orbit` with `until`) |
+| after 0 | A run of the centers forward from the model (`sim.simulate_orbit` with `until`). It starts a few steps before the model, whatever the config's start setting, so the result is the model's own path carried on |
 
 - **t is moved to the nearest step** (0.001 apart).
 - **There and back returns the model closely, not exactly.** Without friction, SPAM's forward run
@@ -83,3 +99,48 @@ Where the centers come from:
 
 `find_moca` reads the backward path, so its time is good to half a step, 0.0005. At that row the
 velocity is square to the separation only to within a step's turn.
+
+## The moca model
+In the orbit frame at the moca the secondary sits on the x axis and moves along y, so four of a model's
+14 inputs are zero and ten are free:
+
+| SPAM input | In a moca model |
+|---|---|
+| `x, y, z` | moca distance, 0, 0 |
+| `vx, vy, vz` | 0 (nearly, for a found one), moca speed, 0 |
+| `mass1, mass2, rout1, rout2` | as in any model |
+| `theta1, theta2` | each disk's **tilt**: the angle between its spin and the orbit's axis. 0 is flat and turning with the orbit, 180 flat and against it |
+| `phi1, phi2` | each disk's **turn**: the direction of the spin's part in the orbit plane, from x toward y |
+
+- **A found moca model keeps a small `vx`** (`moca_values`' `"radial_speed"`). The moca is found on
+  SPAM's steps, where the velocity is only nearly square to the separation. Keeping it is what lets
+  `from_moca_model` return the model. A built one has exactly 0.
+- **Every moca model's t = 0 is its moca,** so one list of snapshot times means the same thing for
+  each of them.
+- **Running one needs a fixed start.** Its pass is at t = 0, the edge of the simulator's search, so
+  `start="pass"` finds no pass there (or finds an earlier one). Give `SimulatorConfig.start` a negative
+  time.
+- **The return trip** (`to_moca_model` then `from_moca_model`) gives the model back to the same gap as
+  `model_at`'s there and back: about 1e-13 for a wide pass, 2e-9 for the close CHAR-1 target with
+  `lnl` = 0.001. Disk angles come back in SPAM's ranges.
+
+## The viewpoint
+Three angles place the viewer relative to the orbit:
+
+| Angle | Meaning |
+|---|---|
+| view tilt | Between the line of sight and the orbit's axis, 0 to 180. 0 looks down on the orbit, which then turns counter-clockwise; 90 sees it edge-on |
+| view longitude | The direction of the line of sight's part in the orbit plane, from x toward y |
+| roll | The turn of the picture about the line of sight |
+
+`viewpoint_rotation` turns them into the rotation from the moca frame to the seen frame; its third row
+is the line of sight, (sin tilt cos longitude, sin tilt sin longitude, cos tilt). For a model turned
+with `to_moca_model`, the viewpoint is the returned rotation's transpose. `from_moca_model` with
+`viewpoint_rotation(...).T` gives the same encounter seen from any other side, at any time.
+
+## The parabolic speed
+`parabolic_speed` sums SPAM's own pull between the two centers from the given distance outward
+(`sim.force`, both galaxies), so it follows the mass model, the sizes and the far force. With `lnl` = 0,
+SPAM's orbit keeps exactly this speed at every distance (tested to 1 part in 10,000 out to r = 24).
+With friction it holds only where it is set: the pair arrives faster and leaves slower. With Wallin's
+far force the pull never falls past r = 10 and nothing escapes, so the function refuses it.

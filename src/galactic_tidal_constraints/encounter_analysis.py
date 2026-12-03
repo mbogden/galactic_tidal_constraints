@@ -11,6 +11,10 @@ Terms:
     model at time t the same encounter with the clock moved so that t becomes 0. Same frame, same galaxies,
                     same disks.
     orbit frame     x toward the secondary, z along the orbit's axis, y completing them, taken at one moment.
+    moca model      the model at its moca, written in the orbit frame there: t = 0 is the moca, the secondary
+                    is on +x and moves along +y. Ten of its 14 inputs are free (`MOCA_NAMES`).
+    viewpoint       the rotation from a moca model's frame to the frame a model was given in (the sky's, for
+                    a target): the transpose of the one `to_moca_model` returns.
 
 Frames:
     orbit_frame_rotation    the rotation into the orbit frame at one moment
@@ -22,9 +26,19 @@ Clocks:
     model_at                the model at time t: a model anywhere along its own orbit
     find_moca               when the moca is on a model's clock, and the distance and speed there
 
+The moca model:
+    to_moca_model           any model -> its moca model, the rotation used, and the moca's time
+    from_moca_model         the way back: a moca model at a later time, in the frame it came from
+    moca_model, moca_values a moca model from its ten numbers, and the numbers back by name
+    viewpoint_rotation, viewpoint_angles
+                            a viewpoint as three angles, and back
+    parabolic_speed         the speed of a pass that would just escape, from SPAM's own force law
+
 Every function that moves along the orbit takes the `SimulatorConfig`: the path depends on the mass model,
 `lnl`, `far_force` and the start, so a moment on it means something only together with those settings.
 """
+
+from dataclasses import replace
 
 import numpy as np
 
@@ -33,6 +47,14 @@ from .simr.simulation import PARAM_INDEX, SimulatorConfig
 
 # The two disks' angle inputs: (phi, theta) for galaxy 1 and for galaxy 2.
 _DISK_ANGLES = (("phi1", "theta1"), ("phi2", "theta2"))
+
+# The ten numbers of a moca model, in `moca_model`'s order. In the orbit frame at the moca a disk's tilt
+# (the angle between its spin and the orbit's axis; 0 turns with the orbit, 180 against it) is SPAM's theta,
+# and its turn (the direction of the spin's part in the orbit plane, from x toward y) is SPAM's phi.
+MOCA_NAMES = ("moca_distance", "moca_speed", "mass1", "mass2", "rout1", "rout2", "tilt1", "turn1", "tilt2", "turn2")
+
+# `model_at` reaches a later time with a run of the centers that starts this many steps before the model.
+_STEPS_BACK = 10
 
 
 # --- Frames ------------------------------------------------------------------------------------------
@@ -162,9 +184,10 @@ def model_at(
     Where the orbit comes from:
         t < 0: the path SPAM traces backward from the model (`simulation.search_orbit`). The result traces
             back along that same path, so it has exactly the same earlier history.
-        t > 0: a run of the centers from `config`'s start, forward through the model's own moment and on
-            (`simulation.simulate_orbit` with `until`). The steps are counted from the row that holds the
-            model, not from SPAM's clock, which can sit a part of a step off the model's.
+        t > 0: a run of the centers forward from the model (`simulation.simulate_orbit` with `until`). It
+            starts a few steps before the model, whatever `config.start` says, so the result is the model's
+            own path carried on. The steps are counted from the row that holds the model, not from SPAM's
+            clock, which can sit a part of a step off the model's.
     t is moved to the nearest step (0.001 apart).
 
     Going to another time and back returns the model closely, not exactly. Without friction SPAM's forward
@@ -175,7 +198,7 @@ def model_at(
     Args:
         model: the 14 inputs, shape (14,).
         t: the time on the model's clock, from -30 to 30. 0 gives the model back.
-        config: the settings the orbit is traced with. For t > 0 that includes the start.
+        config: the settings the orbit is traced with. Its start settings aren't used.
 
     Returns:
         The 14 inputs of the model at time t, shape (14,).
@@ -198,7 +221,8 @@ def model_at(
         moved[:6] = path[row, :6]
     else:
         steps = int(round(t / sim.TIME_STEP))
-        orbit = sim.simulate_orbit(model, config, until=min(t + 3 * sim.TIME_STEP, sim.SNAPSHOTS_UNTIL))
+        short = replace(config, start=-_STEPS_BACK * sim.TIME_STEP)
+        orbit = sim.simulate_orbit(model, short, until=min(t + 3 * sim.TIME_STEP, sim.SNAPSHOTS_UNTIL))
         # The run starts on a row of the backward path, so the model itself is one of its rows: the one
         # about -t_start / step along. Find it by its state, then count on from there.
         near = int(round(-orbit[0, 6] / sim.TIME_STEP))
@@ -230,6 +254,216 @@ def find_moca(model: np.ndarray | list[float], config: SimulatorConfig = Simulat
             " (the pair is still on its first approach, or its pass is older than that)"
         )
     return {key: passes[0][key] for key in ("t", "distance", "speed")}
+
+
+# --- The moca model ----------------------------------------------------------------------------------
+
+
+def to_moca_model(
+    model: np.ndarray | list[float], config: SimulatorConfig = SimulatorConfig()
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """A model's moca model: the same encounter with its clock at the moca, written in the orbit frame there.
+
+    It is `find_moca`, `model_at`, `orbit_frame_rotation` and `rotate_model` in a row.
+
+    Returns:
+        moca_model: the 14 inputs, shape (14,). The secondary is on +x and moves along +y, so `y`, `z` and
+            `vz` are 0. `vx` is small and not 0: the moca is found on SPAM's steps, where the velocity is
+            only nearly square to the separation. `moca_values` names its numbers.
+        rotation: (3, 3), the rotation that was applied, from the model's frame to the orbit frame at the
+            moca. Its transpose is the viewpoint (`viewpoint_angles`).
+        t_moca: when the moca is on the model's own clock (negative).
+
+    Raises:
+        ValueError: the model has no moca (`find_moca`).
+    """
+    model = _checked_model(model)
+    t_moca = find_moca(model, config)["t"]
+    at_moca = model_at(model, t_moca, config)
+    rotation = orbit_frame_rotation(at_moca[:3], at_moca[3:6])
+    turned = rotate_model(at_moca, rotation)
+    turned[[1, 2, 5]] = 0.0  # y, z and vz are zero by construction; this drops their rounding
+    return turned, rotation, float(t_moca)
+
+
+def from_moca_model(
+    moca_model: np.ndarray | list[float],
+    rotation: np.ndarray,
+    t: float,
+    config: SimulatorConfig = SimulatorConfig(),
+) -> np.ndarray:
+    """The way back from a moca model: the model at time t after the moca, in the frame it came from.
+
+    With the rotation and time `to_moca_model` gave (`t = -t_moca`), this is the model that went in: closely,
+    not exactly (see `model_at`), and with its disk angles in SPAM's ranges. With a rotation of your own
+    (`viewpoint_rotation(...).T`) it is a new model: this encounter, seen from that viewpoint, at that time.
+
+    Args:
+        moca_model: the 14 inputs of a moca model (or any model; nothing here needs it to be one).
+        rotation: (3, 3), from the wanted frame to the moca model's frame, as `to_moca_model` returns.
+        t: the time on the moca model's clock, from -30 to 30.
+        config: the settings the orbit is traced with.
+
+    Returns:
+        The 14 inputs, shape (14,).
+    """
+    return rotate_model(model_at(moca_model, t, config), np.asarray(rotation, dtype=np.float64).T)
+
+
+def moca_model(
+    moca_distance: float,
+    moca_speed: float,
+    mass1: float,
+    mass2: float,
+    rout1: float,
+    rout2: float,
+    tilt1: float = 0.0,
+    turn1: float = 0.0,
+    tilt2: float = 0.0,
+    turn2: float = 0.0,
+) -> np.ndarray:
+    """A moca model built from its ten numbers (`MOCA_NAMES`).
+
+    Args:
+        moca_distance, moca_speed: the separation and the relative speed at the moca.
+        mass1, mass2, rout1, rout2: the two galaxies' masses and disk radii, as in any model.
+        tilt1, tilt2: the angle between each disk's spin and the orbit's axis, in degrees, 0 to 180. 0 is a
+            disk flat in the orbit plane and turning with the orbit, 180 the same disk turning against it.
+        turn1, turn2: the direction of the spin's part in the orbit plane, from x toward y, in degrees, 0 up
+            to 360. A flat disk (tilt 0 or 180) has none; give 0.
+
+    Returns:
+        The 14 inputs, shape (14,): the secondary at (moca_distance, 0, 0) moving at (0, moca_speed, 0),
+        each disk's theta its tilt and its phi its turn.
+
+    Raises:
+        ValueError: a distance, speed, mass or radius that isn't positive, or an angle outside its range.
+    """
+    values = dict(zip(MOCA_NAMES, (moca_distance, moca_speed, mass1, mass2, rout1, rout2, tilt1, turn1, tilt2, turn2)))
+    for name, value in values.items():
+        if isinstance(value, bool) or not np.isfinite(value):
+            raise ValueError(f"{name} must be a finite number: {value!r}")
+    for name in MOCA_NAMES[:6]:
+        if not values[name] > 0:
+            raise ValueError(f"{name} must be positive: {values[name]!r}")
+    for n in (1, 2):
+        if not 0 <= values[f"tilt{n}"] <= 180:
+            raise ValueError(f"tilt{n} must be from 0 to 180 degrees: {values[f'tilt{n}']!r}")
+        if not 0 <= values[f"turn{n}"] < 360:
+            raise ValueError(f"turn{n} must be from 0 up to 360 degrees: {values[f'turn{n}']!r}")
+    return np.array([moca_distance, 0, 0, 0, moca_speed, 0, mass1, mass2, rout1, rout2,
+                     turn1, turn2, tilt1, tilt2], dtype=np.float64)  # fmt: skip
+
+
+def moca_values(moca_model: np.ndarray | list[float]) -> dict:
+    """A moca model's numbers, by name: the inverse of `moca_model`.
+
+    Returns:
+        The ten of `MOCA_NAMES`, and "radial_speed": the secondary's speed along the line between the
+        centers (`vx`). It is 0 for a built moca model and small for a found one (`to_moca_model`).
+
+    Raises:
+        ValueError: not a moca model: the secondary isn't on +x, or isn't moving in the x-y plane toward +y.
+    """
+    model = _checked_model(moca_model)
+    x, y, z, vx, vy, vz = model[:6]
+    speed = float(np.hypot(vx, vy))
+    if not (x > 0 and vy > 0) or max(abs(y), abs(z)) > 1e-9 * x or abs(vz) > 1e-9 * speed:
+        raise ValueError(
+            "not a moca model: the secondary must be on +x and moving in the x-y plane toward +y"
+            f" (x, y, z = {x!r}, {y!r}, {z!r}; vx, vy, vz = {vx!r}, {vy!r}, {vz!r})"
+        )
+    values = {"moca_distance": float(x), "moca_speed": speed}
+    values.update({name: float(model[PARAM_INDEX[name]]) for name in ("mass1", "mass2", "rout1", "rout2")})
+    for n in (1, 2):
+        # Written through the spin, so angles given outside SPAM's ranges come back inside them
+        turn, tilt = disk_angles(spin_direction(model[PARAM_INDEX[f"phi{n}"]], model[PARAM_INDEX[f"theta{n}"]]))
+        values[f"tilt{n}"], values[f"turn{n}"] = tilt, turn
+    values = {name: values[name] for name in MOCA_NAMES}
+    values["radial_speed"] = float(vx)
+    return values
+
+
+def viewpoint_rotation(view_tilt: float, view_longitude: float, roll: float) -> np.ndarray:
+    """A viewpoint as a rotation: from a moca model's frame to the frame it is seen in.
+
+    The seen frame is the sky's: x and y on the sky, z along the line of sight, toward the viewer.
+
+    Args:
+        view_tilt: the angle between the line of sight and the orbit's axis, in degrees, 0 to 180. 0 looks
+            down on the orbit, which then turns counter-clockwise; 90 sees it edge-on.
+        view_longitude: the direction of the line of sight's part in the orbit plane, from x toward y, in
+            degrees. With a view tilt of 0 or 180 it has no meaning; give 0.
+        roll: the turn of the picture about the line of sight, in degrees.
+
+    Returns:
+        (3, 3), applied as `vectors @ R.T`. Its third row is the line of sight written in the moca frame:
+        (sin tilt cos longitude, sin tilt sin longitude, cos tilt). All three at 0 is no rotation.
+        `from_moca_model` takes its transpose.
+    """
+    return _turn_z(roll) @ _turn_y(-view_tilt) @ _turn_z(-view_longitude)
+
+
+def viewpoint_angles(rotation: np.ndarray) -> tuple[float, float, float]:
+    """A viewpoint's three angles: the inverse of `viewpoint_rotation`.
+
+    Args:
+        rotation: (3, 3), from a moca model's frame to the seen frame. For a model turned with
+            `to_moca_model`, that is its returned rotation's transpose.
+
+    Returns:
+        (view_tilt, view_longitude, roll) in degrees: 0 to 180, 0 up to 360, 0 up to 360. Looking straight
+        down or up the orbit's axis leaves the longitude and the roll as one turn; it is given as the roll.
+    """
+    rotation = np.asarray(rotation, dtype=np.float64)
+    if rotation.shape != (3, 3):
+        raise ValueError(f"rotation must be a (3, 3) matrix, got shape {rotation.shape}")
+    sight = rotation[2]
+    view_tilt = float(np.degrees(np.arccos(np.clip(sight[2], -1.0, 1.0))))
+    view_longitude = float(np.degrees(np.arctan2(sight[1], sight[0])) % 360.0) if np.hypot(sight[0], sight[1]) > 1e-12 else 0.0
+    rest = rotation @ (_turn_y(-view_tilt) @ _turn_z(-view_longitude)).T
+    return view_tilt, view_longitude, float(np.degrees(np.arctan2(rest[1, 0], rest[0, 0])) % 360.0)
+
+
+def _turn_z(angle: float) -> np.ndarray:
+    """A turn about z by `angle` degrees, counter-clockwise seen from +z."""
+    c, s = np.cos(np.radians(angle)), np.sin(np.radians(angle))
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+
+
+def _turn_y(angle: float) -> np.ndarray:
+    """A turn about y by `angle` degrees: takes +z toward +x."""
+    c, s = np.cos(np.radians(angle)), np.sin(np.radians(angle))
+    return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]])
+
+
+def parabolic_speed(
+    distance: float, mass1: float, mass2: float, config: SimulatorConfig = SimulatorConfig()
+) -> float:
+    """The relative speed at `distance` of a pair that would just come to rest infinitely far apart.
+
+    From SPAM's own force law, with friction left out: v**2 is twice the pull between the two centers, summed
+    from `distance` outward. A pass at this speed is parabolic; faster never returns, slower is bound. With
+    `lnl` = 0 SPAM's orbit keeps this speed at every distance. With friction it holds only where it is set.
+
+    Args:
+        distance: the separation of the two centers.
+        mass1, mass2: the two masses. The pull between the centers is mass1 x galaxy 1's unit force plus
+            mass2 x galaxy 2's (`simulation.force`).
+        config: sets the mass model, the sizes and `far_force`. With "wallin" the force never falls past
+            r = 10, so nothing can escape: a ValueError. Use "inverse_square".
+    """
+    if not (distance > 0 and mass1 > 0 and mass2 > 0):
+        raise ValueError(f"distance and both masses must be positive: {distance!r}, {mass1!r}, {mass2!r}")
+    if config.far_force != "inverse_square":
+        raise ValueError(
+            'parabolic_speed needs far_force="inverse_square": with "wallin" the force stops falling at'
+            " r = 10, so no speed escapes"
+        )
+    r = np.geomspace(distance, max(1e4, 1e3 * distance), 200_001)
+    pull = mass1 * sim.force(r, config, galaxy=1) + mass2 * sim.force(r, config, galaxy=2)
+    inside = np.sum((pull[1:] + pull[:-1]) / 2 * np.diff(r))
+    return float(np.sqrt(2 * (inside + pull[-1] * r[-1])))  # past the grid the pull falls as 1/r**2
 
 
 def _checked_model(model: np.ndarray | list[float]) -> np.ndarray:
