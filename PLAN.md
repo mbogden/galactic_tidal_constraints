@@ -64,6 +64,11 @@ How these fit together is described in [docs/architecture.md](docs/architecture.
 - **Galaxy Zoo: Mergers** (GZM-1, decided 2026-11-24): a `gzm` module rebuilds the project's 62 targets'
   models and human scores from its website, as a fixed test set for metrics. Data goes outside the repo.
   [docs/modules/gzm.md](docs/modules/gzm.md).
+- **Encounter analysis** (CHAR-0, decided 2026-12-03): a helper module, `encounter_analysis`, beside `simr`
+  and not in it. It looks at one encounter from any moment and in any frame (a model at another time,
+  its moment of closest approach, the orbit frame), for the characterization experiments first and
+  target work after. It imports `simr.simulation` only; `tng` imports it; `simr` never does.
+  [docs/modules/encounter_analysis.md](docs/modules/encounter_analysis.md).
 - **Composite scores** (MDRN-4 step 5): `simr` returns one composite per model, a weighted mean of
   the scalar metrics, when the config has a `composite` section (the weights). The math is one
   function in the metrics module (`metrics.composite`), so applications can also compute composites
@@ -297,6 +302,7 @@ how-to guides.
 | `docs/modules/derived.md` | The Derived stage: derived or metric, the registry, each method | Exists (the methods; not yet in `simr`) |
 | `docs/modules/tng.md` | The TNG readers: the target table and a target archive, and what their stored values are | Exists |
 | `docs/modules/gzm.md` | The Galaxy Zoo: Mergers module: downloading the models, choosing sets to simulate | Exists |
+| `docs/modules/encounter_analysis.md` | The encounter helper: frames, a model at another time, the moment of closest approach | Exists (frames and clocks) |
 | `docs/modules/<module>.md` | The same for each later module | With the module or after it |
 | `docs/guides/running_spam.md` | Compile and run SPAM itself, from Python or as the Fortran program | Exists |
 | `docs/guides/running_on_babbage.md` | A how-to for setting up an experiment and launching runs on Babbage | Exists (CPU only) |

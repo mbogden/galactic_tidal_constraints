@@ -11,7 +11,7 @@ Two kinds of file, both HDF5, both made by the project's earlier TNG pipeline:
     archive_to_box                          take an archive's particles out of the old frame
     nearest_image                           undo the simulation box's wrap-around
     physical, spam_units                    stored values -> kpc, km/s, Msun -> SPAM's units
-    core_velocity, hubble_rate, relative_to, orbit_rotation
+    core_velocity, hubble_rate, relative_to, orbit_frame_rotation
                                             the frame SPAM uses: primary at the origin and at rest,
                                             secondary on +x, the orbit in the x-y plane
     disk_angles                             a spin direction -> SPAM's two disk angles
@@ -42,6 +42,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
+
+from .encounter_analysis import disk_angles, orbit_frame_rotation
 
 # Particle types, by the TNG snapshot's PartType number.
 PARTICLE_TYPES = {"gas": 0, "dm": 1, "stars": 4, "bh": 5}
@@ -507,63 +509,6 @@ def relative_to(positions, velocities, center, center_velocity, scale_factor,
     return positions, velocities
 
 
-def orbit_rotation(relative_position, relative_velocity) -> np.ndarray:
-    """The rotation into the orbit's own axes: secondary on +x, the orbit in the x-y plane.
-
-    Args:
-        relative_position: (3,), the secondary's nucleus relative to the primary's.
-        relative_velocity: (3,), its velocity relative to the primary's.
-
-    Returns:
-        (3, 3), a rotation matrix R. Its rows are the new axes: x toward the secondary, z along
-        position x velocity (the orbit's angular momentum), y completing them. Apply it with
-        `vectors @ R.T`, the same for positions, velocities and spins. Afterwards the secondary is at
-        (distance, 0, 0), its velocity has no z part, and it moves counter-clockwise seen from +z.
-
-    The plane is the one the pair moves in at this moment. A head-on pair (velocity along the line
-    between the nuclei) has no such plane, which is an error.
-    """
-    position = np.asarray(relative_position, dtype=np.float64)
-    velocity = np.asarray(relative_velocity, dtype=np.float64)
-    if position.shape != (3,) or velocity.shape != (3,):
-        raise ValueError(f"Expected two (3,) vectors, got {position.shape} and {velocity.shape}")
-    momentum = np.cross(position, velocity)
-    size = np.linalg.norm(position) * np.linalg.norm(velocity)
-    if not size > 0 or np.linalg.norm(momentum) < 1e-9 * size:
-        raise ValueError("No orbit plane: the relative velocity is along the line between the two nuclei")
-    x_axis = position / np.linalg.norm(position)
-    z_axis = momentum / np.linalg.norm(momentum)
-    return np.stack([x_axis, np.cross(z_axis, x_axis), z_axis])
-
-
-def disk_angles(spin) -> tuple[float, float]:
-    """Turn a disk's spin direction into SPAM's two disk angles.
-
-    SPAM builds each disk flat in the x-y plane, turning counter-clockwise seen from +z, then tilts
-    it by theta about the y axis and turns it by phi about the z axis. Its spin axis ends up along
-    (sin(theta) cos(phi), sin(theta) sin(phi), cos(theta)). This is the inverse.
-
-    Args:
-        spin: (3,), the disk's spin (angular momentum) in the frame SPAM will run in. Only its
-            direction matters.
-
-    Returns:
-        (phi, theta) in degrees, as SPAM's `phi1`/`theta1` or `phi2`/`theta2`. theta is the angle
-        from +z, 0 to 180; phi is the direction of the spin's x-y part, 0 up to 360. A spin exactly
-        along z has no such direction, and phi is 0.
-    """
-    spin = np.asarray(spin, dtype=np.float64)
-    if spin.shape != (3,):
-        raise ValueError(f"spin has shape {spin.shape}, expected (3,)")
-    size = np.linalg.norm(spin)
-    if not size > 0:
-        raise ValueError("A spin of zero has no direction")
-    theta = np.degrees(np.arccos(np.clip(spin[2] / size, -1.0, 1.0)))
-    in_plane = np.hypot(spin[0], spin[1])
-    phi = np.degrees(np.arctan2(spin[1], spin[0])) % 360.0 if in_plane > 1e-12 * size else 0.0
-    return float(phi), float(theta)
-
-
 def primary_side(archive: dict, rule: str) -> str:
     """Say which galaxy of a pair is the primary: the table's "p" or its "s".
 
@@ -752,7 +697,7 @@ def measure_target(table: dict, row: int, archive: dict, config: TngTargetConfig
             continue
         position, relative[measure] = relative_to(nuclei["secondary"], velocity["secondary"], nuclei["primary"],
                                                   velocity["primary"], scale_factor, config.hubble_flow)
-    rotation = orbit_rotation(position, relative["stars"])
+    rotation = orbit_frame_rotation(position, relative["stars"])
 
     for galaxy in galaxies.values():
         galaxy["spin"] = galaxy["spin"] @ rotation.T

@@ -468,18 +468,18 @@ def test_relative_to_needs_matching_shapes():
         tng.relative_to(np.zeros((4, 3)), np.zeros((3, 3)), [0, 0, 0], [0, 0, 0], 1.0)
 
 
-def test_orbit_rotation_puts_a_tilted_orbit_in_the_x_y_plane():
+def test_orbit_frame_rotation_puts_a_tilted_orbit_in_the_x_y_plane():
     # A circular orbit in a tilted plane: the secondary at 30 from the primary, moving at 200.
     position, velocity = ROTATION @ [0.0, 30.0, 0.0], ROTATION @ [-200.0, 0.0, 0.0]
-    turn = tng.orbit_rotation(position, velocity)
+    turn = tng.orbit_frame_rotation(position, velocity)
     assert turn @ turn.T == pytest.approx(np.eye(3), abs=1e-12) and np.linalg.det(turn) == pytest.approx(1.0)
     assert position @ turn.T == pytest.approx([30.0, 0, 0], abs=1e-12)     # the secondary on +x
     assert velocity @ turn.T == pytest.approx([0, 200.0, 0], abs=1e-12)    # counter-clockwise, no z part
     assert np.cross(position, velocity) @ turn.T == pytest.approx([0, 0, 6000.0], abs=1e-9)  # momentum on +z
 
 
-def test_orbit_rotation_keeps_lengths_and_turns_any_vector_the_same_way():
-    turn = tng.orbit_rotation([3.0, 4.0, 0.0], [0.0, 1.0, 2.0])
+def test_orbit_frame_rotation_keeps_lengths_and_turns_any_vector_the_same_way():
+    turn = tng.orbit_frame_rotation([3.0, 4.0, 0.0], [0.0, 1.0, 2.0])
     vectors = np.random.default_rng(1).normal(size=(20, 3))
     assert np.linalg.norm(vectors @ turn.T, axis=1) == pytest.approx(np.linalg.norm(vectors, axis=1))
 
@@ -491,7 +491,7 @@ def test_orbit_rotation_keeps_lengths_and_turns_any_vector_the_same_way():
 ])
 def test_a_head_on_pair_has_no_orbit_plane(position, velocity):
     with pytest.raises(ValueError, match="No orbit plane"):
-        tng.orbit_rotation(position, velocity)
+        tng.orbit_frame_rotation(position, velocity)
 
 
 # --- Disk angles -----------------------------------------------------------------------------------------
@@ -748,7 +748,7 @@ def same(a, b):
 def test_measure_target_does_not_depend_on_the_old_frame_or_the_box_edge():
     """The same pair stored in a turned and shifted frame, and sitting across a face of the box."""
     plain = tng.measure_target(*made_up_target()[:1], 0, made_up_target()[1])
-    turn = tng.orbit_rotation([1.0, 2.0, 3.0], [-2.0, 0.5, 1.0])           # any rotation
+    turn = tng.orbit_frame_rotation([1.0, 2.0, 3.0], [-2.0, 0.5, 1.0])           # any rotation
     table, archive = made_up_target(old_frame=(turn, np.array([40.0, -700.0, 3.0])))
     assert same(tng.measure_target(table, 0, archive), plain)
     table, archive = made_up_target(primary_at=(34990.0, 200.0, 300.0), old_frame=(turn, np.zeros(3)))
@@ -830,7 +830,7 @@ def test_target_particles_needs_only_the_stars_and_follows_the_primary_rule():
 def test_target_particles_does_not_depend_on_the_old_frame_or_the_box_edge():
     table, archive = made_up_target()
     plain = tng.target_particles(table, 0, archive, tng.measure_target(table, 0, archive))
-    turn = tng.orbit_rotation([1.0, 2.0, 3.0], [-2.0, 0.5, 1.0])
+    turn = tng.orbit_frame_rotation([1.0, 2.0, 3.0], [-2.0, 0.5, 1.0])
     table, archive = made_up_target(primary_at=(34990.0, 200.0, 300.0), old_frame=(turn, np.array([40.0, -700.0, 3.0])))
     assert same(tng.target_particles(table, 0, archive, tng.measure_target(table, 0, archive)), plain)
 
@@ -1067,7 +1067,7 @@ def made_up_track_table():
 
 def test_target_orbit_samples_the_track_in_spams_units_up_to_now():
     table, time = made_up_track_table()
-    turn = tng.orbit_rotation([1.0, 2.0, 3.0], [-2.0, 0.5, 1.0])
+    turn = tng.orbit_frame_rotation([1.0, 2.0, 3.0], [-2.0, 0.5, 1.0])
     target = {"target": int(table["p_SubhaloIDRaw"][TRACK_NOW]), "primary_side": "p", "rotation": turn}
     orbit = tng.target_orbit(table, TRACK_NOW, target, spacing=0.5)
     first = time[0] / tng.SPAM_TIME                                                           # about -28: later than -30
@@ -1381,7 +1381,7 @@ def measured(request):
     for measure in ("stars", "black_hole"):
         frame["secondary_" + measure] = tng.relative_to(frame["nucleus"]["s"], frame[measure]["s"],
                                                         frame["nucleus"]["p"], frame[measure]["p"], a)
-    frame["rotation"] = tng.orbit_rotation(*frame["secondary_stars"])
+    frame["rotation"] = tng.orbit_frame_rotation(*frame["secondary_stars"])
     sample = positions[::5000]
     frame["sample"] = (sample - frame["nucleus"]["p"], (sample - frame["nucleus"]["p"]) @ frame["rotation"].T)
     galaxies["frame"] = frame
@@ -1532,7 +1532,7 @@ def test_the_two_velocity_measures_give_nearly_the_same_orbit(measured):
     frame = measured[1]["frame"]
     stars, hole = frame["secondary_stars"][1], frame["secondary_black_hole"][1]
     assert np.linalg.norm(stars - hole) < 15                                            # km/s (seen: 11 at most)
-    normal = tng.orbit_rotation(frame["secondary_black_hole"][0], hole)[2]
+    normal = tng.orbit_frame_rotation(frame["secondary_black_hole"][0], hole)[2]
     assert angle_between(frame["rotation"][2], normal) < 10                             # degrees (seen: 7.5 at most)
 
 

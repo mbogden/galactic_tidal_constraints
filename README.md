@@ -101,6 +101,7 @@ and `tng_tour.ipynb` for reading the TNG target table and target archives (it ne
 | [modules/derived.md](docs/modules/derived.md) | Derived arrays: arrays made from other arrays, for metrics to use as data or weights |
 | [modules/tng.md](docs/modules/tng.md) | The TNG module: reading the target table and archives, measuring a galaxy, the box edge, unit conversions |
 | [modules/gzm.md](docs/modules/gzm.md) | Galaxy Zoo: Mergers: downloading the 62 targets' models and human scores, choosing evenly scored sets as `simr` inputs |
+| [modules/encounter_analysis.md](docs/modules/encounter_analysis.md) | The encounter helper: a model in another frame or at another time, and its moment of closest approach |
 | [guides/running_spam.md](docs/guides/running_spam.md) | Compile and run SPAM itself, from Python or as the Fortran program |
 | [guides/running_on_babbage.md](docs/guides/running_on_babbage.md) | Set up an experiment and run `simr` on Babbage |
 | [guides/docker_image.md](docs/guides/docker_image.md) | Run in the project's image (copies, working in place, notebooks, saving data, Apptainer), check it, and make a new tag |
@@ -110,6 +111,7 @@ and `tng_tour.ipynb` for reading the TNG target table and target archives (it ne
 src/galactic_tidal_constraints/
 ├── simr/            simulation.py (Simulator stage), simr.py (workflow), image_creator.py (Image Creator),
                      metrics.py (Metrics stage), derived.py (derived arrays), __main__.py (command line)
+├── encounter_analysis.py   one encounter from any moment and in any frame (a helper beside simr)
 └── tng.py           TNG targets: readers, galaxy measurements, units, measuring a target, SPAM's 14 parameters, a target's orbit and particles, the targets' files
 docs/                the docs above: overview and references at the top
 ├── modules/         one per code module
