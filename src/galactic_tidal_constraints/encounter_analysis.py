@@ -44,6 +44,13 @@ One galaxy, at one radius (each from SPAM's own force law, so it follows the mas
     escape_speed            the speed needed to leave; always with the 1/r**2 force past the galaxy's edge
     mass_inside             the galaxy's mass within the radius
 
+The tidal predictors (what the literature says should decide a disk's tidal features):
+    predictors              every predictor of a moca model: one dict for the orbit and one for each disk
+    sweep_time              how long the companion takes to turn one radian about the galaxy, around the moca
+    tidal_strength, timing_ratio, plain_impulse
+                            the formulas on their own, from plain numbers
+    THRESHOLDS              the published values the predictors are read against, with their sources
+
 Every function that moves along the orbit takes the `SimulatorConfig`: the path depends on the mass model,
 `lnl`, `far_force` and the start, so a moment on it means something only together with those settings.
 """
@@ -234,16 +241,10 @@ def model_at(
         moved[:6] = path[row, :6]
     else:
         steps = int(round(t / sim.TIME_STEP))
-        short = replace(config, start=-_STEPS_BACK * sim.TIME_STEP)
-        orbit = sim.simulate_orbit(model, short, until=min(t + 3 * sim.TIME_STEP, sim.SNAPSHOTS_UNTIL))
-        # The run starts on a row of the backward path, so the model itself is one of its rows: the one
-        # about -t_start / step along. Find it by its state, then count on from there.
-        near = int(round(-orbit[0, 6] / sim.TIME_STEP))
-        rows = np.arange(max(0, near - 3), min(len(orbit), near + 4))
-        here = rows[np.argmin(np.abs(orbit[rows, :6] - model[:6]).max(axis=1))]
-        if here + steps >= len(orbit):
+        path = _forward_path(model, config, until=t)
+        if steps >= len(path):
             raise ValueError(f"t = {t} is too close to {sim.SNAPSHOTS_UNTIL:g}, where a run must end")
-        moved[:6] = orbit[here + steps, :6]
+        moved[:6] = path[steps, :6]
     return moved
 
 
@@ -669,6 +670,214 @@ def mass_inside(
     radius = np.concatenate([[0.0], table["radius"]])
     total = np.concatenate([[0.0], table["total"]])
     return mass * np.interp(r / scale, radius, total)
+
+
+# --- The tidal predictors ----------------------------------------------------------------------------
+
+# The published values the predictors are read against. Guides, not laws: the papers used different galaxy
+# models from SPAM's, and every strength threshold was measured for a flat disk turning with the orbit.
+# "below" and "above" say what the source found on that side of the value (None: it says nothing there).
+THRESHOLDS = (
+    {"predictor": "S", "value": 0.070, "below": "no tails", "above": None,
+     "source": "Oh et al. 2008, table of models"},
+    {"predictor": "S", "value": 0.081, "below": None, "above": "tails",
+     "source": "Oh et al. 2008, table of models"},
+    {"predictor": "P", "value": 0.05, "below": "no tails", "above": "tails",
+     "source": "Oh, Kim & Lee 2015 (looser than S)"},
+    {"predictor": "alpha", "value": 1.0, "below": None, "above": None,
+     "source": "D'Onghia et al. 2010: the response peaks near 1, about 2 wide, for a disk turning with the orbit"},
+    {"predictor": "binding_depth", "value": 2.5, "below": "long tails", "above": "tails suppressed",
+     "source": "Dubinski, Mihos & Hernquist 1999"},
+    {"predictor": "binding_depth", "value": 2.55, "below": "substantial tails", "above": None,
+     "source": "Springel & White 1999"},
+    {"predictor": "binding_depth", "value": 2.83, "below": None, "above": "no tails",
+     "source": "Springel & White 1999"},
+    {"predictor": "tilt", "value": 45.0, "below": "bridges possible", "above": None,
+     "source": "Toomre & Toomre 1972: bridges need a tilt below about 30 to 45 degrees"},
+    {"predictor": "tilt", "value": 60.0, "below": None, "above": "no bridges",
+     "source": "Toomre & Toomre 1972"},
+    {"predictor": "reach", "value": 1.0, "below": "the pass goes through the disk: S isn't trusted", "above": None,
+     "source": "Springel & White 1999's close passes fall off the S relation"},
+    {"predictor": "orbit_shape", "value": 1.0, "below": "bound", "above": "never returns",
+     "source": "definition: 1 is a parabolic pass"},
+)  # fmt: skip
+
+# The numbers `predictors` gives for each disk, in order.
+DISK_PREDICTORS = ("tilt", "turn", "P", "S", "alpha", "signed_alpha", "impulse", "impulse_over_rotation",
+                   "binding_depth", "reach", "rotation_speed", "turning_rate", "escape_speed", "mass_inside")  # fmt: skip
+ORBIT_PREDICTORS = ("moca_distance", "moca_speed", "mass_ratio", "orbit_shape", "sweep_time")
+
+
+def tidal_strength(companion_mass: float, mass_inside: float, radius: float, distance: float) -> float:
+    """The tidal strength P: (companion's mass / the galaxy's mass inside `radius`) x (radius / distance)**3.
+
+    The companion's tidal pull across the disk at the moca over the galaxy's own pull at the disk's edge
+    (Oh, Kim & Lee 2015, eq. 5). It knows nothing of speeds.
+    """
+    _all_positive(companion_mass=companion_mass, mass_inside=mass_inside, radius=radius, distance=distance)
+    return float(companion_mass / mass_inside * (radius / distance) ** 3)
+
+
+def timing_ratio(turning_rate: float, distance: float, speed: float) -> float:
+    """The timing ratio alpha: the disk's turning rate x the moca distance / the moca speed.
+
+    How far the disk turns while the companion goes by (D'Onghia et al. 2010). Near 1 the pass keeps step
+    with the disk and, for a disk turning with the orbit, the response is strongest.
+    """
+    _all_positive(turning_rate=turning_rate, distance=distance, speed=speed)
+    return float(turning_rate * distance / speed)
+
+
+def plain_impulse(companion_mass: float, radius: float, distance: float, speed: float) -> float:
+    """The speed a fast, straight pass gives a star at `radius`: 2 x companion's mass x radius /
+    (distance**2 x speed).
+
+    The limit of a disk that doesn't turn during the pass (D'Onghia et al. 2010, eq. 24, with G = 1), so
+    it is blind to which way the disk spins.
+    """
+    _all_positive(companion_mass=companion_mass, radius=radius, distance=distance, speed=speed)
+    return float(2 * companion_mass * radius / (distance**2 * speed))
+
+
+def sweep_time(moca_model: np.ndarray | list[float], config: SimulatorConfig = SimulatorConfig()) -> float:
+    """How long the companion takes to turn through one radian about the other galaxy, around the moca.
+
+    Read off SPAM's orbit of the two centers: from the moment the line between them is half a radian
+    short of where it points at the moca, to the moment it is half a radian past. It is the same seen
+    from either galaxy. A fast, nearly straight pass gives 2 tan(1/2) x distance / speed, 1.093 of them;
+    a parabola between point masses 1.044, and a bound pass less.
+
+    Args:
+        moca_model: the 14 inputs of a moca model (`moca_model`, `to_moca_model`).
+        config: the settings the orbit is traced with. Its start settings aren't used.
+
+    Raises:
+        ValueError: not a moca model, or the orbit doesn't turn half a radian within t = 30 either side.
+    """
+    model = _checked_model(moca_model)
+    values = moca_values(model)
+    before = sim.search_orbit(model, config)
+    crossings = [_time_at_angle(before, -0.5)]
+    until = min(max(4 * values["moca_distance"] / values["moca_speed"], 0.1), sim.SNAPSHOTS_UNTIL)
+    while True:
+        crossings.append(_time_at_angle(_forward_path(model, config, until), 0.5))
+        if crossings[-1] is not None or until >= sim.SNAPSHOTS_UNTIL:
+            break
+        crossings.pop()
+        until = min(4 * until, sim.SNAPSHOTS_UNTIL)
+    if None in crossings:
+        raise ValueError(
+            f"the orbit doesn't turn half a radian within t = {sim.SNAPSHOTS_UNTIL:g} of the moca"
+            f" (distance {values['moca_distance']:g}, speed {values['moca_speed']:g})"
+        )
+    return float(crossings[0] + crossings[1])
+
+
+def predictors(moca_model: np.ndarray | list[float], config: SimulatorConfig = SimulatorConfig()) -> dict:
+    """Every tidal predictor of a moca model: what the literature says should decide each disk's features.
+
+    All of it comes from the two centers' orbit and SPAM's force law; no particles are run. Each disk has
+    its own numbers, with the other galaxy as its companion. Read them against `THRESHOLDS`.
+
+    Args:
+        moca_model: the 14 inputs of a moca model. Any other model goes through `to_moca_model` first.
+        config: sets the mass model, the sizes, `far_force` and friction.
+
+    Returns:
+        A dict of three dicts of plain numbers.
+
+        "orbit" (`ORBIT_PREDICTORS`):
+            "moca_distance", "moca_speed": d and V.
+            "mass_ratio": mass2 / mass1.
+            "orbit_shape": V / the parabolic speed at d. 1 is parabolic, above it the pair never returns,
+                below it is bound. Always with the 1/r**2 force past each galaxy's edge.
+            "sweep_time": `sweep_time`.
+        "disk1", "disk2" (`DISK_PREDICTORS`), for a disk of radius R = its rout:
+            "tilt", "turn": the disk's two angles (`MOCA_NAMES`).
+            "P": `tidal_strength`, with the galaxy's mass inside R and the companion's whole mass.
+            "S": the impulse strength, P x sweep_time x the turning rate at R (Oh et al. 2008, eq. 3).
+            "alpha": `timing_ratio`, with the turning rate at R.
+            "signed_alpha": alpha for a disk turning with the orbit (tilt below 90), -alpha against it,
+                0 at exactly 90.
+            "impulse": `plain_impulse` at R.
+            "impulse_over_rotation": the impulse / the rotation speed at R.
+            "binding_depth": escape speed / rotation speed at R / 2.
+            "reach": d / R. Below 1 the pass goes through the disk.
+            "rotation_speed", "turning_rate", "escape_speed", "mass_inside": the galaxy's own, at R.
+
+    Raises:
+        ValueError: not a moca model, or `sweep_time` can't be measured.
+    """
+    values = moca_values(moca_model)
+    d, speed = values["moca_distance"], values["moca_speed"]
+    falls = replace(config, far_force="inverse_square")
+    swept = sweep_time(moca_model, config)
+    out = {"orbit": {
+        "moca_distance": d,
+        "moca_speed": speed,
+        "mass_ratio": values["mass2"] / values["mass1"],
+        "orbit_shape": speed / parabolic_speed(d, values["mass1"], values["mass2"], falls),
+        "sweep_time": swept,
+    }}  # fmt: skip
+    for n in (1, 2):
+        mass, companion, radius = values[f"mass{n}"], values[f"mass{3 - n}"], values[f"rout{n}"]
+        tilt = values[f"tilt{n}"]
+        rotation, turning = (float(f(radius, mass, config, n)) for f in (rotation_speed, turning_rate))
+        inside = float(mass_inside(radius, mass, config, n))
+        strength = tidal_strength(companion, inside, radius, d)
+        alpha = timing_ratio(turning, d, speed)
+        impulse = plain_impulse(companion, radius, d, speed)
+        half = radius / 2
+        disk = {
+            "tilt": tilt,
+            "turn": values[f"turn{n}"],
+            "P": strength,
+            "S": strength * swept * turning,
+            "alpha": alpha,
+            "signed_alpha": float(np.sign(90.0 - tilt)) * alpha,
+            "impulse": impulse,
+            "impulse_over_rotation": impulse / rotation,
+            "binding_depth": float(escape_speed(half, mass, config, n) / rotation_speed(half, mass, config, n)),
+            "reach": d / radius,
+            "rotation_speed": rotation,
+            "turning_rate": turning,
+            "escape_speed": float(escape_speed(radius, mass, config, n)),
+            "mass_inside": inside,
+        }
+        out[f"disk{n}"] = {name: disk[name] for name in DISK_PREDICTORS}
+    return out
+
+
+def _forward_path(model: np.ndarray, config: SimulatorConfig, until: float) -> np.ndarray:
+    """The centers' path from a model onward to about `until`: rows of x, y, z, vx, vy, vz, t, one per step,
+    the first the model itself.
+
+    The run starts a few steps before the model, whatever `config.start` says, so the model is one of its
+    rows: the one about -t_start / step along. It is found by its state, not by SPAM's clock, which can
+    sit a part of a step off the model's."""
+    short = replace(config, start=-_STEPS_BACK * sim.TIME_STEP)
+    orbit = sim.simulate_orbit(model, short, until=min(until + 3 * sim.TIME_STEP, sim.SNAPSHOTS_UNTIL))
+    near = int(round(-orbit[0, 6] / sim.TIME_STEP))
+    rows = np.arange(max(0, near - 3), min(len(orbit), near + 4))
+    here = rows[np.argmin(np.abs(orbit[rows, :6] - model[:6]).max(axis=1))]
+    return orbit[here:]
+
+
+def _time_at_angle(path: np.ndarray, angle: float) -> float | None:
+    """How many time units along a path (rows one step apart, the first on +x) the secondary's direction
+    in the x-y plane first reaches `angle` radians; None if it doesn't."""
+    turned = np.unwrap(np.arctan2(path[:, 1], path[:, 0]))
+    past = np.nonzero(turned >= angle if angle > 0 else turned <= angle)[0]
+    if len(past) == 0 or past[0] == 0:
+        return None
+    k = past[0]
+    return float((k - 1 + (angle - turned[k - 1]) / (turned[k] - turned[k - 1])) * sim.TIME_STEP)
+
+
+def _all_positive(**values: float) -> None:
+    for name, value in values.items():
+        if isinstance(value, bool) or not (np.isfinite(value) and value > 0):
+            raise ValueError(f"{name} must be a positive number: {value!r}")
 
 
 def _summed_outward(pull, distance: float) -> float:

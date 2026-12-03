@@ -531,3 +531,152 @@ def test_galaxy_quantities_refuse_bad_inputs():
             function(1.0, -1.0)
         with pytest.raises(ValueError, match="galaxy must be 1 or 2"):
             function(1.0, 1.0, FALLS, 3)
+
+
+# --- The tidal predictors ----------------------------------------------------------------------------
+
+NO_FRICTION = replace(WALLIN, lnl=0.0)
+
+
+def test_formulas_on_plain_numbers():
+    assert ea.tidal_strength(2.0, 4.0, 1.0, 2.0) == pytest.approx(2.0 / 4.0 / 8.0)
+    assert ea.timing_ratio(1.5, 2.0, 3.0) == pytest.approx(1.0)
+    assert ea.plain_impulse(3.0, 0.5, 2.0, 1.5) == pytest.approx(2 * 3.0 * 0.5 / (4.0 * 1.5))
+    # P goes as 1 / d**3 and with the companion's mass; the plain impulse as 1 / (d**2 V)
+    assert ea.tidal_strength(6.0, 4.0, 1.0, 4.0) == pytest.approx(3 * ea.tidal_strength(2.0, 4.0, 1.0, 2.0) / 8)
+    assert ea.plain_impulse(3.0, 0.5, 4.0, 3.0) == pytest.approx(ea.plain_impulse(3.0, 0.5, 2.0, 1.5) / 8)
+    for call in (lambda: ea.tidal_strength(1, 0, 1, 1), lambda: ea.timing_ratio(1, -1, 1),
+                 lambda: ea.plain_impulse(1, 1, 1, float("nan"))):  # fmt: skip
+        with pytest.raises(ValueError, match="positive number"):
+            call()
+
+
+def test_sweep_time_of_a_fast_straight_pass():
+    """A straight line at distance d and speed V turns one radian, centered, in 2 tan(1/2) d / V."""
+    fast = ea.moca_model(3.0, 200.0, 1.0, 1.0, 0.5, 0.5)
+    assert ea.sweep_time(fast, NO_FRICTION) == pytest.approx(2 * np.tan(0.5) * 3.0 / 200.0, rel=2e-3)
+
+
+def test_sweep_time_of_a_parabola():
+    """Two galaxies far enough apart to be point masses, on a parabola: Barker's equation gives the time
+    from half a radian before the moca to half a radian after as 4 (D + D**3 / 3) d / V, D = tan(1/4)."""
+    exact = SimulatorConfig(far_force="inverse_square", normalization="total", lnl=0.0)
+    d = 8.0
+    speed = ea.parabolic_speed(d, 1.0, 1.0, exact)
+    barker = 4 * (np.tan(0.25) + np.tan(0.25) ** 3 / 3) * d / speed
+    assert ea.sweep_time(ea.moca_model(d, speed, 1.0, 1.0, 0.5, 0.5), exact) == pytest.approx(barker, rel=1e-4)
+    # In units of d / V: gravity bends the path toward the galaxy, where the line between them turns faster,
+    # so the more bound the pass, the further below a straight line's 2 tan(1/2) it falls
+    slow = ea.sweep_time(ea.moca_model(d, 0.8 * speed, 1.0, 1.0, 0.5, 0.5), exact) * 0.8 * speed / d
+    quick = ea.sweep_time(ea.moca_model(d, 3 * speed, 1.0, 1.0, 0.5, 0.5), exact) * 3 * speed / d
+    assert slow < barker * speed / d < quick < 2 * np.tan(0.5)
+
+
+def test_sweep_time_needs_an_orbit_that_turns():
+    crawl = ea.moca_model(20.0, 0.01, 1e-4, 1e-4, 0.5, 0.5)  # 0.3 of a distance in t = 30
+    with pytest.raises(ValueError, match="doesn't turn half a radian"):
+        ea.sweep_time(crawl, NO_FRICTION)
+    with pytest.raises(ValueError, match="not a moca model"):
+        ea.sweep_time(MODEL, NO_FRICTION)
+
+
+def test_predictors_of_the_ideal_target():
+    ideal = ea.moca_model(1.545, ea.parabolic_speed(1.545, 2.108, 2.108, NO_FRICTION), 2.108, 2.108, 0.7725, 0.7725)
+    found = ea.predictors(ideal, NO_FRICTION)
+    assert tuple(found) == ("orbit", "disk1", "disk2")
+    assert tuple(found["orbit"]) == ea.ORBIT_PREDICTORS and tuple(found["disk1"]) == ea.DISK_PREDICTORS
+    assert all(type(value) is float for part in found.values() for value in part.values())
+    # Equal galaxies, alike disks: the two rows are the same
+    assert found["disk1"] == pytest.approx(found["disk2"], rel=1e-12)
+    orbit, disk = found["orbit"], found["disk1"]
+    assert orbit["orbit_shape"] == pytest.approx(1.0, rel=1e-12) and orbit["mass_ratio"] == 1.0
+    assert orbit["sweep_time"] == pytest.approx(ea.sweep_time(ideal, NO_FRICTION))
+    assert disk["reach"] == pytest.approx(2.0) and disk["tilt"] == 0.0
+    # Each number is its formula, from the galaxy's own numbers at the disk's edge
+    radius, mass = 0.7725, 2.108
+    assert disk["rotation_speed"] == pytest.approx(float(ea.rotation_speed(radius, mass, NO_FRICTION)))
+    assert disk["mass_inside"] == pytest.approx(float(ea.mass_inside(radius, mass, NO_FRICTION)))
+    assert disk["P"] == pytest.approx(mass / disk["mass_inside"] / 8)
+    assert disk["S"] == pytest.approx(disk["P"] * orbit["sweep_time"] * disk["turning_rate"])
+    assert disk["alpha"] == pytest.approx(disk["turning_rate"] * 1.545 / orbit["moca_speed"])
+    assert disk["signed_alpha"] == disk["alpha"]
+    assert disk["impulse"] == pytest.approx(2 * mass * radius / (1.545**2 * orbit["moca_speed"]))
+    assert disk["impulse_over_rotation"] == pytest.approx(disk["impulse"] / disk["rotation_speed"])
+    half = radius / 2
+    assert disk["binding_depth"] == pytest.approx(
+        float(ea.escape_speed(half, mass, NO_FRICTION) / ea.rotation_speed(half, mass, NO_FRICTION)))
+    # S and P x alpha share everything but the pass time: sweep_time against d / V (1.04 on a parabola)
+    assert disk["S"] / (disk["P"] * disk["alpha"]) == pytest.approx(orbit["sweep_time"] * orbit["moca_speed"] / 1.545)
+    assert disk["S"] / (disk["P"] * disk["alpha"]) == pytest.approx(1.04, abs=0.01)
+    # The values themselves, as first measured (2026-12-03)
+    assert [disk[name] for name in ("P", "S", "alpha", "binding_depth")] == pytest.approx([0.170, 0.216, 1.216, 1.896], abs=1e-3)
+
+
+def test_turning_a_disk_over_changes_only_the_sign_of_its_timing():
+    speed = ea.parabolic_speed(1.545, 2.108, 2.108, NO_FRICTION)
+    base = ea.predictors(ea.moca_model(1.545, speed, 2.108, 2.108, 0.7725, 0.7725), NO_FRICTION)
+    over = ea.predictors(ea.moca_model(1.545, speed, 2.108, 2.108, 0.7725, 0.7725, tilt2=180.0), NO_FRICTION)
+    assert over["orbit"] == base["orbit"] and over["disk1"] == base["disk1"]
+    changed = {name for name in ea.DISK_PREDICTORS if over["disk2"][name] != base["disk2"][name]}
+    assert changed == {"tilt", "signed_alpha"}
+    assert over["disk2"]["signed_alpha"] == -base["disk2"]["signed_alpha"]
+    # The sign only: any tilt below 90 counts as with the orbit, any above as against, 90 itself as neither
+    for tilt, sign in ((80.0, 1), (90.0, 0), (100.0, -1)):
+        tilted = ea.predictors(ea.moca_model(1.545, speed, 2.108, 2.108, 0.7725, 0.7725, tilt1=tilt), NO_FRICTION)
+        assert tilted["disk1"]["signed_alpha"] == sign * base["disk1"]["alpha"]
+
+
+def test_swapping_the_galaxies_swaps_the_rows():
+    """The same pass with the primary and secondary named the other way round."""
+    one = ea.moca_model(2.0, 2.5, 3.0, 1.2, 0.9, 0.6, 20.0, 40.0, 130.0, 300.0)
+    other = ea.moca_model(2.0, 2.5, 1.2, 3.0, 0.6, 0.9, 130.0, 300.0, 20.0, 40.0)
+    a, b = ea.predictors(one, NO_FRICTION), ea.predictors(other, NO_FRICTION)
+    assert a["disk1"] == pytest.approx(b["disk2"], rel=1e-9) and a["disk2"] == pytest.approx(b["disk1"], rel=1e-9)
+    assert a["orbit"]["mass_ratio"] == pytest.approx(1 / b["orbit"]["mass_ratio"])
+    for name in ("moca_distance", "moca_speed", "orbit_shape", "sweep_time"):
+        assert a["orbit"][name] == pytest.approx(b["orbit"][name], rel=1e-9)
+    # The heavier galaxy's disk is the less disturbed
+    assert a["disk1"]["P"] < a["disk2"]["P"] and a["disk1"]["signed_alpha"] > 0 > a["disk2"]["signed_alpha"]
+
+
+def test_predictors_follow_the_pass():
+    """Closer is stronger as 1 / d**3; faster is weaker, and a speed above the parabolic one never returns."""
+    def at(distance, speed):
+        return ea.predictors(ea.moca_model(distance, speed, 2.0, 2.0, 0.7, 0.7), NO_FRICTION)
+    near, far = at(2.0, 3.0), at(4.0, 3.0)
+    assert near["disk1"]["P"] == pytest.approx(8 * far["disk1"]["P"])
+    assert near["disk1"]["impulse"] == pytest.approx(4 * far["disk1"]["impulse"])
+    assert near["disk1"]["binding_depth"] == far["disk1"]["binding_depth"]  # the galaxy's own
+    slow, fast = at(2.0, 1.5), at(2.0, 6.0)
+    assert slow["orbit"]["orbit_shape"] < 1 < fast["orbit"]["orbit_shape"]
+    assert slow["disk1"]["S"] > fast["disk1"]["S"] and slow["disk1"]["P"] == fast["disk1"]["P"]
+    assert slow["disk1"]["alpha"] == pytest.approx(4 * fast["disk1"]["alpha"])
+
+
+def test_predictors_work_with_wallins_far_force_and_refuse_other_models():
+    """The orbit shape and escape speed take the force as falling whatever the config says."""
+    model = ea.moca_model(1.545, 2.3, 2.108, 2.108, 0.7725, 0.7725)
+    wallin_far = replace(NO_FRICTION, far_force="wallin")
+    assert ea.predictors(model, wallin_far) == {
+        part: pytest.approx(values, rel=1e-3) for part, values in ea.predictors(model, NO_FRICTION).items()}
+    with pytest.raises(ValueError, match="not a moca model"):
+        ea.predictors(MODEL, NO_FRICTION)
+
+
+def test_predictors_of_a_found_moca_model():
+    """The close real target (step 2's numbers): the pass grazes the primary's disk edge."""
+    moca, _, _ = ea.to_moca_model(CLOSE, WALLIN)
+    found = ea.predictors(moca, WALLIN)
+    assert found["orbit"]["moca_distance"] == pytest.approx(0.784, abs=1e-3)
+    assert found["disk1"]["reach"] == pytest.approx(1.015, abs=2e-3)
+    assert found["disk1"]["tilt"] == pytest.approx(68.2, abs=0.1) and found["disk1"]["signed_alpha"] > 0
+    assert found["orbit"]["orbit_shape"] < 1  # bound: this pair has an earlier pass
+
+
+def test_thresholds_name_real_predictors():
+    names = set(ea.DISK_PREDICTORS) | set(ea.ORBIT_PREDICTORS)
+    for row in ea.THRESHOLDS:
+        assert set(row) == {"predictor", "value", "below", "above", "source"}
+        assert row["predictor"] in names and row["value"] > 0 and row["source"]
+    values = [row["value"] for row in ea.THRESHOLDS if row["predictor"] == "S"]
+    assert values == [0.070, 0.081]

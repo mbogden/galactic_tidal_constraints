@@ -59,6 +59,10 @@ A model has a clock zero and a frame. The functions change one at a time.
 | `turning_rate(r, mass, config, galaxy=1)` | Radians per unit time on that orbit: the rotation speed / r |
 | `escape_speed(r, mass, config, galaxy=1)` | The speed needed at r to leave the galaxy for good. Always with the 1/r² force past the edge |
 | `mass_inside(r, mass, config, galaxy=1)` | The galaxy's mass within r |
+| `predictors(moca_model, config)` | Every tidal predictor: a dict for the orbit and one for each disk, all plain numbers |
+| `sweep_time(moca_model, config)` | The time the companion takes to turn one radian about the galaxy, around the moca |
+| `tidal_strength(...)`, `timing_ratio(...)`, `plain_impulse(...)` | The formulas on their own, from plain numbers |
+| `THRESHOLDS` | The published values the predictors are read against, with their sources |
 
 Every function that moves along the orbit takes the `SimulatorConfig`. The path depends on the mass
 model, `lnl`, `far_force` and the start, so a moment on it means something only with those settings.
@@ -223,3 +227,51 @@ ea.mass_inside(r, 1.0, config)      # [0.530, 0.853, 1.000]
   the edge.
 - **The two escape speeds make the parabolic speed:** `parabolic_speed(d, m1, m2)`² is
   `escape_speed(d, m1, galaxy=1)`² + `escape_speed(d, m2, galaxy=2)`².
+
+## The tidal predictors
+What the literature says should decide a disk's tidal features, computed from the two centers' orbit
+and SPAM's force law. No particles are run, so one call takes well under a second.
+
+```python
+found = ea.predictors(ideal, config)     # a moca model; any other model goes through to_moca_model first
+found["orbit"]   # {"moca_distance": 1.545, "moca_speed": 2.328, "mass_ratio": 1.0, "orbit_shape": 1.0,
+                 #  "sweep_time": 0.693}
+found["disk1"]   # {"tilt": 0.0, "turn": 0.0, "P": 0.170, "S": 0.216, "alpha": 1.216, "signed_alpha": 1.216,
+                 #  "impulse": 0.586, "impulse_over_rotation": 0.414, "binding_depth": 1.896, "reach": 2.0,
+                 #  "rotation_speed": 1.416, "turning_rate": 1.832, "escape_speed": 2.248, "mass_inside": 1.551}
+found["disk2"]   # the same names, with the primary as the companion
+```
+
+Each disk has its own numbers, with the other galaxy as its companion. For a disk of radius R (its
+`rout`) in a galaxy of mass M, a companion of mass M_c, moca distance d and moca speed V:
+
+| Name | Formula | Published reading |
+|---|---|---|
+| `P`, tidal strength | (M_c / M inside R) × (R / d)³ | Tails above about 0.05; looser than `S` |
+| `sweep_time` (orbit) | The time the line between the centers takes to turn one radian, centered on the moca | An ingredient of `S` |
+| `S`, impulse strength | `P` × `sweep_time` × the turning rate at R | No tails at 0.070 and below, tails at 0.081 and above |
+| `alpha`, timing ratio | The turning rate at R × d / V | Strongest response near 1, for a disk turning with the orbit |
+| `signed_alpha` | `alpha` for a tilt below 90°, −`alpha` above, 0 at 90° | With the orbit: 2 to 3 times the plain impulse near 1. Against: suppressed |
+| `impulse` | 2 M_c R / (d² V), a speed | The limit of a disk that doesn't turn during the pass |
+| `impulse_over_rotation` | `impulse` / the rotation speed at R | The kick beside the disk's own motion |
+| `orbit_shape` (orbit) | V / the parabolic speed at d | 1 parabolic, above 1 never returns, below 1 bound |
+| `binding_depth` | Escape speed / rotation speed at R / 2 | Long tails below about 2.5, none above about 2.8 |
+| `reach` | d / R | Below 1 the pass goes through the disk, where `S` isn't trusted |
+
+- **`THRESHOLDS`** holds the published values as rows of `predictor`, `value`, `below`, `above` and
+  `source`. They are guides: the papers used other galaxy models, and every strength threshold was
+  measured for a flat disk turning with the orbit.
+- **The sweep time is the orbit's, not a disk's:** seen from either galaxy the other turns through the
+  same angle. It is read off SPAM's orbit, half a radian each side of the moca. In units of d / V it is
+  1.093 for a straight line, 1.044 for a parabola between point masses, and less for a bound pass.
+- **`S` is `P` × `alpha` × (`sweep_time` × V / d),** so the two differ by that last factor only: about
+  1.04.
+- **The signed timing takes the sign only.** A disk tilted 80° counts as fully with the orbit; the tilt
+  is beside it for the reader.
+- **Everything at the disk's edge** (the turning rate, the rotation speed, the mass inside) is one
+  number standing for the whole disk; an inner star turns faster.
+- **M_c is the companion's whole mass.** When the pass goes through the companion's own halo that
+  overstates its pull; `reach` says how close the pass is.
+- **`orbit_shape` and the escape speed take the force as 1/r² past each galaxy's edge,** so
+  `predictors` also works with Wallin's far force.
+- **`S` for tilted disks is reported as it stands.** No paper measured it off the orbit plane.
