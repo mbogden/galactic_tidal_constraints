@@ -195,7 +195,7 @@ def test_a_first_approach_has_no_moca():
 
 # CHAR-0's settings: Wallin's, with the 1/r**2 far force
 WALLIN = SimulatorConfig(lnl=0.001, normalization="wallin", heat_mode="wallin", far_force="inverse_square")
-# The close CHAR-1 target's top Galaxy Zoo: Mergers model (SDSS 587727178988388373), to 3 decimals: a pass
+# The close CHAR-2 target's top Galaxy Zoo: Mergers model (SDSS 587727178988388373), to 3 decimals: a pass
 # that grazes the primary's disk
 CLOSE = np.array([-0.408, -1.925, 0.7, -0.656, -0.392, 0.957, 2.108, 1.574, 0.773, 0.557,
                   95.585, 61.521, 225.549, 217.21])

@@ -93,7 +93,7 @@ Where the centers come from:
 - **t is moved to the nearest step** (0.001 apart).
 - **There and back returns the model closely, not exactly.** Without friction, SPAM's forward run
   retraces its backward path to about 1e-13. With friction, a close pass between the two times leaves
-  a gap (measured on the two CHAR-1 targets' top Galaxy Zoo: Mergers models, largest difference among
+  a gap (measured on the two CHAR-2 targets' top Galaxy Zoo: Mergers models, largest difference among
   the 14 inputs):
 
   | Pass | `lnl` | Gap |
@@ -132,7 +132,7 @@ In the orbit frame at the moca the secondary sits on the x axis and moves along 
 - **Running one needs a fixed start.** Its pass is at t = 0, the edge of the simulator's search, so
   `start="pass"` finds no pass there (or finds an earlier one). `with_lead` gives the start.
 - **The return trip** (`to_moca_model` then `from_moca_model`) gives the model back to the same gap as
-  `model_at`'s there and back: about 1e-13 for a wide pass, 2e-9 for the close CHAR-1 target with
+  `model_at`'s there and back: about 1e-13 for a wide pass, 2e-9 for the close CHAR-2 target with
   `lnl` = 0.001. Disk angles come back in SPAM's ranges.
 
 ## The viewpoint
