@@ -69,6 +69,10 @@ How these fit together is described in [docs/architecture.md](docs/architecture.
   its moment of closest approach, the orbit frame), for the characterization experiments first and
   target work after. It imports `simr.simulation` only; `tng` imports it; `simr` never does.
   [docs/modules/encounter_analysis.md](docs/modules/encounter_analysis.md).
+- **The tidal predictors become `simr` metrics** (CHAR-0, decided 2026-12-07), so a run records them in
+  its catalog like any other metric. The math stays in `encounter_analysis`; the metric is a thin entry
+  in the Metrics stage that calls it. This changes the line above in one place: the Metrics stage may
+  import `encounter_analysis`. Not built yet: a metric can't see its model or its simulator settings.
 - **Composite scores** (MDRN-4 step 5): `simr` returns one composite per model, a weighted mean of
   the scalar metrics, when the config has a `composite` section (the weights). The math is one
   function in the metrics module (`metrics.composite`), so applications can also compute composites

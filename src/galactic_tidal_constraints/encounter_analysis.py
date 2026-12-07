@@ -47,6 +47,8 @@ One galaxy, at one radius (each from SPAM's own force law, so it follows the mas
 The tidal predictors (what the literature says should decide a disk's tidal features):
     predictors              every predictor of a moca model: one dict for the orbit and one for each disk
     sweep_time              how long the companion takes to turn one radian about the galaxy, around the moca
+    turns_since_moca        a time after the moca, counted in turns of each disk's edge
+    viewing_angles          how far the line of sight is from the orbit's axis and from each disk's axis
     tidal_strength, timing_ratio, plain_impulse
                             the formulas on their own, from plain numbers
     THRESHOLDS              the published values the predictors are read against, with their sources
@@ -846,6 +848,67 @@ def predictors(moca_model: np.ndarray | list[float], config: SimulatorConfig = S
         }
         out[f"disk{n}"] = {name: disk[name] for name in DISK_PREDICTORS}
     return out
+
+
+def turns_since_moca(
+    moca_model: np.ndarray | list[float], time: float, config: SimulatorConfig = SimulatorConfig()
+) -> tuple[float, float]:
+    """A time after the moca, counted in turns of each disk's edge.
+
+    A disk's features grow on its own clock: a small fast disk is further along than a large slow one at
+    the same moment. One turn is the time a star at the disk's edge (its rout) takes to go once around.
+
+    Args:
+        moca_model: the 14 inputs of a moca model.
+        time: the time since the moca (the negative of `to_moca_model`'s t_moca, for the moment a model
+            describes). Negative is before the moca.
+        config: sets the mass model and the sizes, which set each disk's turning rate.
+
+    Returns:
+        (turns1, turns2): `time` x the turning rate at each disk's rout / 2 pi.
+
+    Raises:
+        ValueError: not a moca model.
+    """
+    values = moca_values(moca_model)
+    turns = (float(time) * float(turning_rate(values[f"rout{n}"], values[f"mass{n}"], config, n)) / (2 * np.pi)
+             for n in (1, 2))  # fmt: skip
+    return tuple(turns)
+
+
+def viewing_angles(moca_model: np.ndarray | list[float], viewpoint: np.ndarray) -> dict:
+    """How far the line of sight is from the orbit's axis and from each disk's axis.
+
+    What a viewer can see of a flat thing depends on how nearly face-on it is. This gives that angle for the
+    orbit plane and for each disk. They say nothing about the encounter, only about where it is seen from.
+
+    Args:
+        moca_model: the 14 inputs of a moca model.
+        viewpoint: (3, 3), the rotation from the moca model's frame to the seen frame, as
+            `viewpoint_rotation` gives. For a model that went through `to_moca_model` it is that rotation's
+            transpose.
+
+    Returns:
+        {"orbit", "disk1", "disk2"} in degrees, each 0 to 90: 0 is face-on, 90 edge-on. Seen from above or
+        from below gives the same angle, so which way a disk turns on the sky isn't in it.
+
+    Raises:
+        ValueError: not a moca model, or `viewpoint` isn't a (3, 3) rotation.
+    """
+    values = moca_values(moca_model)
+    viewpoint = np.asarray(viewpoint, dtype=np.float64)
+    if viewpoint.shape != (3, 3) or not np.allclose(viewpoint @ viewpoint.T, np.eye(3), atol=1e-8):
+        raise ValueError("viewpoint must be a (3, 3) rotation")
+    sight = viewpoint[2]  # the line of sight, written in the moca frame
+
+    def off(axis: np.ndarray) -> float:
+        return float(np.degrees(np.arccos(min(1.0, abs(float(sight @ axis))))))
+
+    return {
+        "orbit": off(np.array([0.0, 0.0, 1.0])),
+        "disk1": off(spin_direction(values["turn1"], values["tilt1"])),
+        "disk2": off(spin_direction(values["turn2"], values["tilt2"])),
+    }
 
 
 def _forward_path(model: np.ndarray, config: SimulatorConfig, until: float) -> np.ndarray:

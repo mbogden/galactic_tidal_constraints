@@ -61,6 +61,8 @@ A model has a clock zero and a frame. The functions change one at a time.
 | `mass_inside(r, mass, config, galaxy=1)` | The galaxy's mass within r |
 | `predictors(moca_model, config)` | Every tidal predictor: a dict for the orbit and one for each disk, all plain numbers |
 | `sweep_time(moca_model, config)` | The time the companion takes to turn one radian about the galaxy, around the moca |
+| `turns_since_moca(moca_model, time, config)` | `(turns1, turns2)`: a time after the moca, counted in turns of each disk's edge |
+| `viewing_angles(moca_model, viewpoint)` | `{"orbit", "disk1", "disk2"}` in degrees, 0 (face-on) to 90 (edge-on): the line of sight against the orbit's axis and each disk's axis |
 | `tidal_strength(...)`, `timing_ratio(...)`, `plain_impulse(...)` | The formulas on their own, from plain numbers |
 | `THRESHOLDS` | The published values the predictors are read against, with their sources |
 
@@ -258,6 +260,11 @@ Each disk has its own numbers, with the other galaxy as its companion. For a dis
 | `binding_depth` | Escape speed / rotation speed at R / 2 | Long tails below about 2.5, none above about 2.8 |
 | `reach` | d / R | Below 1 the pass goes through the disk, where `S` isn't trusted |
 
+- **Two more numbers need more than the moca model,** so they are functions of their own.
+  `turns_since_moca` needs a time: a disk's features grow on its own clock, so the time since the moca
+  is counted in turns of that disk's edge (time × the turning rate at R / 2π). `viewing_angles` needs
+  the viewpoint: it says how nearly face-on the orbit plane and each disk are seen, which decides what
+  shows and not what forms.
 - **`THRESHOLDS`** holds the published values as rows of `predictor`, `value`, `below`, `above` and
   `source`. They are guides: the papers used other galaxy models, and every strength threshold was
   measured for a flat disk turning with the orbit.

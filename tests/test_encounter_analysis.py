@@ -697,3 +697,49 @@ def test_predictors_keep_the_dynamic_symmetry():
             assert found[disk][name] == pytest.approx(2 * base[disk][name], rel=1e-4)
     assert found["orbit"]["orbit_shape"] == pytest.approx(base["orbit"]["orbit_shape"], rel=1e-4)
     assert found["orbit"]["sweep_time"] == pytest.approx(base["orbit"]["sweep_time"] / 2, rel=1e-4)
+
+
+def test_turns_since_moca_counts_each_disks_own_turns():
+    model = ea.moca_model(1.4, 2.6, 2.0, 1.5, 0.8, 0.6, 30.0, 10.0, 140.0, 200.0)
+    found = ea.predictors(model, WALLIN)
+    turns = ea.turns_since_moca(model, 2.0, WALLIN)
+    assert len(turns) == 2 and all(type(value) is float for value in turns)
+    assert turns == pytest.approx([2.0 * found[disk]["turning_rate"] / (2 * np.pi) for disk in ("disk1", "disk2")])
+    # One period of the edge is one turn; before the moca is negative; twice the time is twice the turns
+    period = 2 * np.pi / found["disk1"]["turning_rate"]
+    assert ea.turns_since_moca(model, period, WALLIN)[0] == pytest.approx(1.0)
+    assert ea.turns_since_moca(model, -2.0, WALLIN) == pytest.approx([-turns[0], -turns[1]])
+    assert ea.turns_since_moca(model, 0.0, WALLIN) == (0.0, 0.0)
+    with pytest.raises(ValueError, match="not a moca model"):
+        ea.turns_since_moca(MODEL, 1.0, WALLIN)
+
+
+def test_viewing_angles_from_above_edge_on_and_along_a_disks_axis():
+    model = ea.moca_model(1.4, 2.6, 2.0, 1.5, 0.8, 0.6, 30.0, 10.0, 140.0, 200.0)
+    above = ea.viewing_angles(model, np.eye(3))
+    assert tuple(above) == ("orbit", "disk1", "disk2") and all(type(value) is float for value in above.values())
+    # From above the orbit, a disk is seen at its tilt, folded into 0 to 90 (tilt 140 looks like 40)
+    assert above == pytest.approx({"orbit": 0.0, "disk1": 30.0, "disk2": 40.0})
+    # From below it is the same: which way things turn on the sky isn't in these angles
+    assert ea.viewing_angles(model, ea.viewpoint_rotation(180.0, 0.0, 0.0)) == pytest.approx(above)
+    # Edge-on to the orbit, and the roll of the picture changes nothing
+    side = ea.viewing_angles(model, ea.viewpoint_rotation(90.0, 55.0, 0.0))
+    assert side["orbit"] == pytest.approx(90.0)
+    assert ea.viewing_angles(model, ea.viewpoint_rotation(90.0, 55.0, 77.0)) == pytest.approx(side)
+    # Looking along disk 1's own axis (tilt 30, turn 10) sees it face-on
+    along = ea.viewing_angles(model, ea.viewpoint_rotation(30.0, 10.0, 0.0))
+    assert along["disk1"] == pytest.approx(0.0, abs=1e-5) and along["orbit"] == pytest.approx(30.0)
+
+
+def test_viewing_angles_of_a_found_moca_model_match_the_models_own_frame():
+    moca, rotation, _ = ea.to_moca_model(MODEL, CONFIG)
+    found = ea.viewing_angles(moca, rotation.T)
+    # In the frame the model was given in, the line of sight is z: each disk's theta is its angle from it
+    for n in (1, 2):
+        theta = MODEL[PARAM_INDEX[f"theta{n}"]] % 360.0
+        theta = 360.0 - theta if theta > 180.0 else theta
+        assert found[f"disk{n}"] == pytest.approx(min(theta, 180.0 - theta), abs=1e-6)
+    with pytest.raises(ValueError, match="rotation"):
+        ea.viewing_angles(moca, 2 * rotation)
+    with pytest.raises(ValueError, match="not a moca model"):
+        ea.viewing_angles(MODEL, rotation.T)
