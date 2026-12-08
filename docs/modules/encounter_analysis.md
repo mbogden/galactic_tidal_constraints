@@ -61,6 +61,7 @@ A model has a clock zero and a frame. The functions change one at a time.
 | `mass_inside(r, mass, config, galaxy=1)` | The galaxy's mass within r |
 | `predictors(moca_model, config)` | Every tidal predictor: a dict for the orbit and one for each disk, all plain numbers |
 | `sweep_time(moca_model, config)` | The time the companion takes to turn one radian about the galaxy, around the moca |
+| `through_disk(moca_model, config)` | `{"disk1", "disk2"}`: where the companion crosses each disk's plane, and whether that is inside the disk |
 | `turns_since_moca(moca_model, time, config)` | `(turns1, turns2)`: a time after the moca, counted in turns of each disk's edge |
 | `viewing_angles(moca_model, viewpoint)` | `{"orbit", "disk1", "disk2"}` in degrees, 0 (face-on) to 90 (edge-on): the line of sight against the orbit's axis and each disk's axis |
 | `tidal_strength(...)`, `timing_ratio(...)`, `plain_impulse(...)` | The formulas on their own, from plain numbers |
@@ -272,6 +273,13 @@ Each disk has its own numbers, with the other galaxy as its companion. For a dis
   shows and not what forms.
 - **As a `simr` metric:** `pass_predictors` ([metrics.md](metrics.md#the-methods)) gives all of this for any
   model, so a run records it in its catalog. It takes `"inputs": ["sim.model"]` and runs no particles.
+- **Through the disk:** `reach` says how close the centers come, not where the companion is against the
+  disk. `through_disk` follows the companion from the moca both ways, until the centers next start to
+  close, and gives `crossing` (where it crosses the disk's plane, nearest the galaxy, over R), `crosses`,
+  `through` (`crossing` below 1), `height` (its height above that plane at the moca, over R) and
+  `strength_at_pass` (M_c / M inside d). `crossing` is never below `reach`. With no crossing it is
+  `NO_CROSSING`, 1e6, which includes every flat disk. It runs the orbit out to t = 30, so it is apart
+  from `predictors`; as a metric, `through_disk`.
 - **`THRESHOLDS`** holds the published values as rows of `predictor`, `value`, `below`, `above` and
   `source`. They are guides: the papers used other galaxy models, and every strength threshold was
   measured for a flat disk turning with the orbit.

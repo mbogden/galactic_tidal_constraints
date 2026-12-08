@@ -73,7 +73,9 @@ How these fit together is described in [docs/architecture.md](docs/architecture.
   its catalog like any other metric. The math stays in `encounter_analysis`; the metric is a thin entry
   in the Metrics stage that calls it. This changes the line above in one place: the Metrics stage may
   import `encounter_analysis`. Built: `pass_predictors`, which reads `sim.model` and the simulator's
-  settings (`needs_config`). A model with no pass is a failed cell.
+  settings (`needs_config`), and `through_disk`, apart because it runs the orbit further. A model with no
+  pass is a failed cell. No crossing is stored as a large finite value with a 0/1 beside it, since a metric
+  can't hold inf.
 - **Composite scores** (MDRN-4 step 5): `simr` returns one composite per model, a weighted mean of
   the scalar metrics, when the config has a `composite` section (the weights). The math is one
   function in the metrics module (`metrics.composite`), so applications can also compute composites

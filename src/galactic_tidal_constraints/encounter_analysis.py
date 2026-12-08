@@ -709,6 +709,11 @@ DISK_PREDICTORS = ("tilt", "turn", "P", "S", "alpha", "signed_alpha", "impulse",
                    "binding_depth", "reach", "rotation_speed", "turning_rate", "escape_speed", "mass_inside",
                    "felt_mass", "speed_match", "in_plane_share")  # fmt: skip
 ORBIT_PREDICTORS = ("moca_distance", "moca_speed", "mass_ratio", "orbit_shape", "sweep_time", "parabolic_speed")
+THROUGH_DISK = ("crossing", "crosses", "through", "height", "strength_at_pass")
+
+# `through_disk`'s "crossing" when the companion doesn't cross the disk's plane: far past any disk, and finite
+# so a catalog can hold it. Its "crosses" says which it is.
+NO_CROSSING = 1e6
 
 
 def tidal_strength(companion_mass: float, mass_inside: float, radius: float, distance: float) -> float:
@@ -864,6 +869,51 @@ def predictors(moca_model: np.ndarray | list[float], config: SimulatorConfig = S
     return out
 
 
+def through_disk(moca_model: np.ndarray | list[float], config: SimulatorConfig = SimulatorConfig()) -> dict:
+    """Whether the companion comes through each disk in the pass, or only near it.
+
+    `reach` says how close the centers come, but not where the companion is against the disk: at the moca it
+    may be far above the disk's plane, and meet that plane further out. This follows the companion from the
+    moca both ways, out to where the centers next start to close, and takes the plane's nearest crossing.
+
+    Args:
+        moca_model: as `to_moca_model` gives it.
+        config: the mass model and force settings. Only these matter.
+
+    Returns:
+        {"disk1": {...}, "disk2": {...}}, each with the names of `THROUGH_DISK`, all plain numbers:
+            "crossing": the companion's distance from the galaxy where it crosses the disk's plane, nearest
+                the galaxy, in units of R. `NO_CROSSING` if it doesn't cross, which includes every flat disk.
+            "crosses": 1 if it crosses, else 0.
+            "through": 1 if "crossing" is below 1, else 0. Over the disk without going through it is
+                `reach` below 1 and "through" 0.
+            "height": the companion's height above the disk's plane at the moca, in units of R:
+                reach x |sin(tilt) cos(turn)|.
+            "strength_at_pass": the companion's whole mass / the galaxy's mass inside the moca distance.
+    """
+    values = moca_values(moca_model)
+    d = values["moca_distance"]
+    back = sim.search_orbit(moca_model, config)
+    ahead = _forward_path(np.asarray(moca_model, dtype=float), config, until=sim.SNAPSHOTS_UNTIL - 0.01)
+    out = {}
+    for n in (1, 2):
+        R, tilt, turn = values[f"rout{n}"], values[f"tilt{n}"], values[f"turn{n}"]
+        crossing = NO_CROSSING
+        if min(tilt, 180.0 - tilt) >= 1e-9:  # a flat disk's plane holds the whole orbit
+            normal = spin_direction(turn, tilt)
+            nearest = min(_first_crossing(back, normal), _first_crossing(ahead, normal))
+            crossing = nearest / R if nearest < np.inf else NO_CROSSING
+        inside = float(mass_inside(d, values[f"mass{n}"], config, n))
+        out[f"disk{n}"] = {
+            "crossing": float(crossing),
+            "crosses": float(crossing < NO_CROSSING),
+            "through": float(crossing < 1.0),
+            "height": float(d / R * abs(np.sin(np.radians(tilt)) * np.cos(np.radians(turn)))),
+            "strength_at_pass": values[f"mass{3 - n}"] / inside,
+        }
+    return out
+
+
 def turns_since_moca(
     moca_model: np.ndarray | list[float], time: float, config: SimulatorConfig = SimulatorConfig()
 ) -> tuple[float, float]:
@@ -938,6 +988,24 @@ def _forward_path(model: np.ndarray, config: SimulatorConfig, until: float) -> n
     rows = np.arange(max(0, near - 3), min(len(orbit), near + 4))
     here = rows[np.argmin(np.abs(orbit[rows, :6] - model[:6]).max(axis=1))]
     return orbit[here:]
+
+
+def _first_crossing(path: np.ndarray, normal: np.ndarray) -> float:
+    """The distance from the center where a path leaving its closest approach first crosses the plane through
+    the center with this normal. Only the part moving away counts, so a later pass isn't read as this one.
+    inf if it doesn't cross; the first point's distance if it starts on the plane."""
+    closing = np.flatnonzero(np.diff(np.linalg.norm(path[:, :3], axis=1)) < 0)
+    if closing.size:
+        path = path[: closing[0] + 1]
+    side = path[:, :3] @ normal
+    if side[0] == 0:
+        return float(np.linalg.norm(path[0, :3]))
+    flips = np.flatnonzero(np.sign(side[1:]) != np.sign(side[:-1]))
+    if flips.size == 0:
+        return np.inf
+    i = flips[0]
+    point = path[i, :3] + side[i] / (side[i] - side[i + 1]) * (path[i + 1, :3] - path[i, :3])
+    return float(np.linalg.norm(point))
 
 
 def _time_at_angle(path: np.ndarray, angle: float) -> float | None:

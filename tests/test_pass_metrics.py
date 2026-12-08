@@ -113,3 +113,74 @@ def test_a_model_exactly_at_its_moca_is_a_failed_cell():
     moca, _, _ = ea.to_moca_model(PARAMS, CONFIG)
     with pytest.raises(ValueError, match="no moca"):
         metrics.compute("pass_predictors", [moca], config=CONFIG)
+
+
+# --- through_disk ------------------------------------------------------------------------------------------
+
+MASS, RADIUS = 2.108, 0.7725
+THROUGH = {"method": "through_disk", "inputs": ["sim.model"]}
+
+
+def _ideal(tilt: float = 0.0, turn: float = 0.0, reach: float = 0.5) -> np.ndarray:
+    """A parabolic pass of two equal galaxies, with only disk 1 possibly off the orbit plane."""
+    d = reach * RADIUS
+    return ea.moca_model(d, ea.parabolic_speed(d, MASS, MASS, CONFIG), MASS, MASS, RADIUS, RADIUS, tilt1=tilt, turn1=turn)
+
+
+def test_a_square_disk_with_the_pass_going_through_it_crosses_at_the_moca():
+    disk = ea.through_disk(_ideal(tilt=90.0, turn=90.0), CONFIG)["disk1"]
+    assert disk["crossing"] == pytest.approx(0.5, abs=1e-3)
+    assert disk["crosses"] == disk["through"] == 1.0
+    assert disk["height"] == pytest.approx(0.0, abs=1e-12)
+
+
+def test_a_square_disk_facing_the_companion_is_crossed_outside_it():
+    disk = ea.through_disk(_ideal(tilt=90.0, turn=0.0), CONFIG)["disk1"]
+    assert disk["crossing"] == pytest.approx(1.49, abs=0.01)  # step 7a's measured value
+    assert disk["crosses"] == 1.0 and disk["through"] == 0.0  # so over the disk: reach 0.5, not through
+    assert disk["height"] == pytest.approx(0.5, rel=1e-12)
+
+
+def test_a_flat_disk_is_never_crossed():
+    for tilt in (0.0, 180.0):
+        disk = ea.through_disk(_ideal(tilt=tilt), CONFIG)["disk1"]
+        assert disk["crossing"] == ea.NO_CROSSING
+        assert disk["crosses"] == disk["through"] == 0.0 and disk["height"] == pytest.approx(0.0, abs=1e-12)
+
+
+def test_crossing_is_never_inside_the_closest_approach():
+    rng = np.random.default_rng(3)
+    for _ in range(25):
+        moca = _ideal(tilt=rng.uniform(1, 179), turn=rng.uniform(0, 360), reach=rng.uniform(0.2, 3))
+        found = ea.through_disk(moca, CONFIG)["disk1"]
+        reach = ea.moca_values(moca)["moca_distance"] / RADIUS
+        assert found["crossing"] >= reach - 2e-3 and found["height"] <= reach + 1e-12
+
+
+def test_strength_at_pass_uses_the_mass_inside_the_moca_distance():
+    d = 0.5 * RADIUS
+    found = ea.through_disk(_ideal(), CONFIG)["disk1"]
+    assert found["strength_at_pass"] == pytest.approx(MASS / float(ea.mass_inside(d, MASS, CONFIG, 1)))
+
+
+def test_the_metric_is_the_function_laid_out_flat():
+    found = metrics.compute("through_disk", [PARAMS], config=CONFIG)
+    direct = ea.through_disk(ea.to_moca_model(PARAMS, CONFIG)[0], CONFIG)
+    assert found == {f"disk{n}_{name}": direct[f"disk{n}"][name] for n in (1, 2) for name in ea.THROUGH_DISK}
+    assert set(found) == set(metrics.METHODS["through_disk"].outputs)
+
+
+def test_through_a_run_and_back_with_no_crossing_as_a_number(tmp_path):
+    flat = ea.to_moca_model(PARAMS, CONFIG)[0]
+    flat[[10, 11, 12, 13]] = 0.0  # both disks flat in the orbit's plane, the model an observed moment after its moca
+    flat = ea.model_at(flat, 1.0, CONFIG)
+    result = simr.run(np.stack([PARAMS, flat]), {"simulator": SIMULATOR, "sim_metrics": THROUGH}, output=tmp_path)
+    assert result.status["sim_metrics"][:, 0, 0].tolist() == ["ran", "ran"]
+    loaded = simr.load_metrics(tmp_path)["sim_metrics"]
+    assert loaded[0, 0, 0] == pytest.approx(metrics.compute("through_disk", [PARAMS], config=CONFIG))
+    assert loaded[1, 0, 0]["disk1_crossing"] == ea.NO_CROSSING and loaded[1, 0, 0]["disk1_crosses"] == 0.0
+
+
+def test_a_model_with_no_pass_is_a_failed_cell_here_too():
+    result = simr.run(NO_PASS[None], {"simulator": SIMULATOR, "sim_metrics": THROUGH})
+    assert result.status["sim_metrics"][0, 0, 0] == "failed"

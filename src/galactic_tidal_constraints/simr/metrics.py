@@ -649,6 +649,23 @@ def pass_predictors(model: np.ndarray, config) -> dict:
     return out
 
 
+@metric("descriptive", ["model"], outputs={f"disk{n}_{name}": () for n in (1, 2) for name in ea.THROUGH_DISK}, needs_config=True)  # fmt: skip
+def through_disk(model: np.ndarray, config) -> dict:
+    """Whether the companion comes through each disk in a model's most recent pass, or only near it.
+
+    The math is `encounter_analysis.through_disk`'s. It is apart from `pass_predictors` because it runs the
+    orbit much further, out to t = 30 past the moca; ask for it only when wanted. "crossing" is
+    `encounter_analysis.NO_CROSSING` when there is no crossing, with "crosses" 0, since a metric can't hold
+    inf. A model with no pass to measure raises `ValueError`: in `simr`, a failed cell.
+
+    Returns:
+        "disk1_..." and "disk2_..." of `encounter_analysis.THROUGH_DISK`.
+    """
+    moca, _, _ = ea.to_moca_model(model, config)
+    found = ea.through_disk(moca, config)
+    return {f"disk{n}_{name}": value for n in (1, 2) for name, value in found[f"disk{n}"].items()}
+
+
 # --- Composite: one number per model from the scalar metrics ---------------------------------------------
 
 
