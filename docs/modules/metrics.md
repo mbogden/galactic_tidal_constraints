@@ -108,8 +108,17 @@ This table is guarded by a test (`tests/test_metrics.py`) against `metrics.table
 | `orbit_time_error` | scalar | orbit (target), orbit (model); optional weights | one float | low | [0, ∞) | — |
 | `orbit_position_error` | scalar | orbit (target), orbit (model); optional weights | one float | low | [0, ∞) | — |
 | `pca_shape` | descriptive | particles | `axes` (3,), `vectors` (3, 3), `center` (3,), `b_a` (), `c_a` () | — | — | `columns="position"`, `center="mean"`, `trim_quantile=None` |
+| `pass_predictors` | descriptive | model; needs the config | `moca_distance`, `moca_speed`, `mass_ratio`, `orbit_shape`, `sweep_time`, `parabolic_speed`, `time_since_moca`, `view_orbit`, `disk1_tilt`, `disk1_turn`, `disk1_P`, `disk1_S`, `disk1_alpha`, `disk1_signed_alpha`, `disk1_impulse`, `disk1_impulse_over_rotation`, `disk1_binding_depth`, `disk1_reach`, `disk1_rotation_speed`, `disk1_turning_rate`, `disk1_escape_speed`, `disk1_mass_inside`, `disk1_felt_mass`, `disk1_speed_match`, `disk1_in_plane_share`, `disk1_turns`, `disk1_view`, `disk2_tilt`, `disk2_turn`, `disk2_P`, `disk2_S`, `disk2_alpha`, `disk2_signed_alpha`, `disk2_impulse`, `disk2_impulse_over_rotation`, `disk2_binding_depth`, `disk2_reach`, `disk2_rotation_speed`, `disk2_turning_rate`, `disk2_escape_speed`, `disk2_mass_inside`, `disk2_felt_mass`, `disk2_speed_match`, `disk2_in_plane_share`, `disk2_turns`, `disk2_view`, all () | — | — | — |
 | `pca_difference` | scalar | particles, particles | one float | low | [0, ∞) | as `pca_shape`, plus `descriptor="ratios"`, `distance="l2"`, `orientation_weight=0.0` |
 
+- **`pass_predictors`**: every tidal predictor of the model's most recent pass, from its 14 inputs and
+  the simulator's settings, read `"inputs": ["sim.model"]`. It runs the orbit of the two centers and no
+  particles. The math is [`encounter_analysis`](encounter_analysis.md#the-tidal-predictors)'s, so that
+  page says what each number means; `disk1_` and `disk2_` hold each disk's, in one entry because both
+  come from one orbit. `select` picks any one for a composite. A model with no pass to measure (a pair
+  on its first approach) is a failed cell, with the reason as its error; about 13% of the Galaxy Zoo:
+  Mergers models with a score are like that. So is a model exactly at its moca, since the search looks
+  back from the model's moment: pass the observed model, not `to_moca_model`'s.
 - **`closest_approach`**: the point along an orbit where the two centers are closest — the smallest
   distance in whatever orbit it's given, so the entry's input decides the window (`sim.search_orbit`:
   the whole window from now back to t = −30; `sim.orbit`: the run itself, so the simulator config's

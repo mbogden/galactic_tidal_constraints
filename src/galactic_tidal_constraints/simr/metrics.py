@@ -41,6 +41,8 @@ from typing import Callable
 
 import numpy as np
 
+from galactic_tidal_constraints import encounter_analysis as ea
+
 # Each input kind's array shape (None: any length). `compute` checks every input against its declared
 # kind before the method runs, so a wrong array fails cleanly wherever it came from (a simr item today,
 # an external array later).
@@ -610,6 +612,41 @@ def pca_difference(
     if orientation_weight:
         value += orientation_weight * (1.0 - abs(float(pcas[0]["vectors"][0] @ pcas[1]["vectors"][0])))
     return float(value)
+
+
+# --- The tidal predictors: what the literature says should decide a pass's features -----------------------
+
+PASS_PREDICTORS_OUTPUTS = {
+    **{name: () for name in ea.ORBIT_PREDICTORS},
+    "time_since_moca": (),
+    "view_orbit": (),
+    **{f"disk{n}_{name}": () for n in (1, 2) for name in (*ea.DISK_PREDICTORS, "turns", "view")},
+}  # fmt: skip
+
+
+@metric("descriptive", ["model"], outputs=PASS_PREDICTORS_OUTPUTS, needs_config=True)
+def pass_predictors(model: np.ndarray, config) -> dict:
+    """Every tidal predictor of a model's most recent pass, from its 14 inputs and the simulator's settings.
+
+    The math is `encounter_analysis`'s (`to_moca_model`, `predictors`, `turns_since_moca`, `viewing_angles`);
+    this only lays it out flat. Both disks are in one entry because they come from one orbit. Nothing but
+    that orbit is run. A model with no pass to measure raises `ValueError`: in `simr`, a failed cell.
+
+    Returns:
+        The orbit's numbers (`encounter_analysis.ORBIT_PREDICTORS`), "time_since_moca" and "view_orbit"
+        (degrees), and for each disk "disk1_..." and "disk2_...": its numbers
+        (`encounter_analysis.DISK_PREDICTORS`), "turns" (the time since the moca in turns of its edge) and
+        "view" (degrees off its axis).
+    """
+    moca, rotation, t_moca = ea.to_moca_model(model, config)
+    found = ea.predictors(moca, config)
+    turns = ea.turns_since_moca(moca, -t_moca, config)
+    views = ea.viewing_angles(moca, rotation.T)
+    out = {**found["orbit"], "time_since_moca": -t_moca, "view_orbit": views["orbit"]}
+    for n in (1, 2):
+        out.update({f"disk{n}_{name}": value for name, value in found[f"disk{n}"].items()})
+        out[f"disk{n}_turns"], out[f"disk{n}_view"] = turns[n - 1], views[f"disk{n}"]
+    return out
 
 
 # --- Composite: one number per model from the scalar metrics ---------------------------------------------
