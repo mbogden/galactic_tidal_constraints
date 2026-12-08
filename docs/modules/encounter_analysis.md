@@ -1,7 +1,7 @@
 # Encounter analysis (`encounter_analysis.py`)
 
 A helper for looking at one encounter from any moment and in any frame. It sits beside `simr`, not in
-it: it imports `simr.simulation` only, `tng.py` imports it, and `simr` never does. The
+it: it imports `simr.simulation` only, `tng.py` imports it, and of `simr` only the Metrics stage does. The
 characterization experiments use it first.
 
 ```python

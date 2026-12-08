@@ -67,12 +67,12 @@ How these fit together is described in [docs/architecture.md](docs/architecture.
 - **Encounter analysis** (CHAR-0, decided 2026-12-03): a helper module, `encounter_analysis`, beside `simr`
   and not in it. It looks at one encounter from any moment and in any frame (a model at another time,
   its moment of closest approach, the orbit frame), for the characterization experiments first and
-  target work after. It imports `simr.simulation` only; `tng` imports it; `simr` never does.
+  target work after. It imports `simr.simulation` only; `tng` imports it; of `simr`, only the Metrics stage does (next item).
   [docs/modules/encounter_analysis.md](docs/modules/encounter_analysis.md).
 - **The tidal predictors become `simr` metrics** (CHAR-0, decided 2026-12-07), so a run records them in
   its catalog like any other metric. The math stays in `encounter_analysis`; the metric is a thin entry
-  in the Metrics stage that calls it. This changes the line above in one place: the Metrics stage may
-  import `encounter_analysis`. Built: `pass_predictors`, which reads `sim.model` and the simulator's
+  in the Metrics stage that calls it. So the Metrics stage imports `encounter_analysis`, kept as the
+  simplest way after weighing the alternatives (the user, 2026-12-08). Built: `pass_predictors`, which reads `sim.model` and the simulator's
   settings (`needs_config`), and `through_disk`, apart because it runs the orbit further. A model with no
   pass is a failed cell. No crossing is stored as a large finite value with a 0/1 beside it, since a metric
   can't hold inf.
