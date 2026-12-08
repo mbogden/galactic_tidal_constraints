@@ -115,7 +115,7 @@ This table is guarded by a test (`tests/test_metrics.py`) against `metrics.table
 - **`pass_predictors`**: every tidal predictor of the model's most recent pass, from its 14 inputs and
   the simulator's settings, read `"inputs": ["sim.model"]`. It runs the orbit of the two centers and no
   particles. The math is [`encounter_analysis`](encounter_analysis.md#the-tidal-predictors)'s, so that
-  page says what each number means; `disk1_` and `disk2_` hold each disk's, in one entry because both
+  page says what each number means and which [paper](encounter_analysis.md#sources) it comes from; `disk1_` and `disk2_` hold each disk's, in one entry because both
   come from one orbit. `select` picks any one for a composite. A model with no pass to measure (a pair
   on its first approach) is a failed cell, with the reason as its error; about 13% of the Galaxy Zoo:
   Mergers models with a score are like that. So is a model exactly at its moca, since the search looks

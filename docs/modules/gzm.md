@@ -172,6 +172,11 @@ rows[0]   # {"target": "hst_Arp_273", "zoo_id": ..., "score": 0.95, "rank": 1, "
 - It imports the simulator only when called, so the rest of `gzm` still works without it.
 
 ## Known issues
+- **Some targets' best models sit right at the moca, not explained yet.** In 9 of the 62 targets, a median
+  of 71% of the disks of the best-scoring tenth of models are seen less than 0.1 turns after the moca
+  (`pass_analytics`, `turns_since_moca`), when tidal features have hardly had time to grow. Their features
+  may come from an earlier pass, a filter on time may be wrong for them, or the scores may reflect
+  something else. Don't assume a target's good models are all well past their pass.
 - **Duplicate models:** 1,813 of the 58,602 scored models have the same 14 values as another model of the
   same target, under a different Zoo ID and score (they likely differ only in values `simr` doesn't use).
   `simr` treats them as one model, one id and one folder, so a result can't be traced to its Zoo model by

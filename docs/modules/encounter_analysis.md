@@ -297,3 +297,18 @@ Each disk has its own numbers, with the other galaxy as its companion. For a dis
 - **`orbit_shape` and the escape speed take the force as 1/r² past each galaxy's edge,** so
   `predictors` also works with Wallin's far force.
 - **`S` for tilted disks is reported as it stands.** No paper measured it off the orbit plane.
+
+## Sources
+The formulas and thresholds of the tidal predictors come from these papers; `THRESHOLDS` names the source
+of each value.
+
+| Paper | What it gives here |
+|---|---|
+| Toomre & Toomre 1972, ApJ 178, 623 | Tidal bridges and tails, and the tilt limits for bridges |
+| Oh, Kim, Lee & Kim 2008, [doi:10.1086/588184](https://doi.org/10.1086/588184) | `S`, the impulse strength, and its thresholds |
+| Oh, Kim & Lee 2015, ApJ 807, 73, [arXiv:1505.04857](https://arxiv.org/abs/1505.04857) | `P`, the tidal strength, and its threshold |
+| D'Onghia et al. 2010, ApJ 725, 353, [arXiv:1009.3927](https://arxiv.org/abs/1009.3927) | `alpha`, the timing ratio, and `impulse` |
+| Dubinski, Mihos & Hernquist 1999, ApJ 526, 607, [doi:10.1086/308024](https://doi.org/10.1086/308024) | `binding_depth`'s upper limit for tails |
+| Springel & White 1999, [arXiv:astro-ph/9807320](https://arxiv.org/abs/astro-ph/9807320) | `binding_depth`'s two thresholds, and that close passes fall off the `S` relation |
+| Lynds & Toomre 1976, ApJ 209, 382, [doi:10.1086/154730](https://doi.org/10.1086/154730) | Rings from a companion through a disk near its center, the reason for `through_disk` |
+| Appleton & Struck-Marcell 1996, Fund. Cosmic Phys. 16, 111 | A review of ring galaxies, including off-center passes |
