@@ -237,10 +237,11 @@ and SPAM's force law. No particles are run, so one call takes well under a secon
 ```python
 found = ea.predictors(ideal, config)     # a moca model; any other model goes through to_moca_model first
 found["orbit"]   # {"moca_distance": 1.545, "moca_speed": 2.328, "mass_ratio": 1.0, "orbit_shape": 1.0,
-                 #  "sweep_time": 0.693}
+                 #  "sweep_time": 0.693, "parabolic_speed": 2.328}
 found["disk1"]   # {"tilt": 0.0, "turn": 0.0, "P": 0.170, "S": 0.216, "alpha": 1.216, "signed_alpha": 1.216,
                  #  "impulse": 0.586, "impulse_over_rotation": 0.414, "binding_depth": 1.896, "reach": 2.0,
-                 #  "rotation_speed": 1.416, "turning_rate": 1.832, "escape_speed": 2.248, "mass_inside": 1.551}
+                 #  "rotation_speed": 1.416, "turning_rate": 1.832, "escape_speed": 2.248, "mass_inside": 1.551,
+                 #  "felt_mass": 1.359, "speed_match": 0.608, "in_plane_share": 1.0}
 found["disk2"]   # the same names, with the primary as the companion
 ```
 
@@ -259,12 +260,18 @@ Each disk has its own numbers, with the other galaxy as its companion. For a dis
 | `orbit_shape` (orbit) | V / the parabolic speed at d | 1 parabolic, above 1 never returns, below 1 bound |
 | `binding_depth` | Escape speed / rotation speed at R / 2 | Long tails below about 2.5, none above about 2.8 |
 | `reach` | d / R | Below 1 the pass goes through the disk, where `S` isn't trusted |
+| `felt_mass` | M_c / M inside R | None of its own. `P` is `felt_mass` / `reach`³ |
+| `parabolic_speed` (orbit) | The speed of a pass that would just escape, at d | None of its own. `orbit_shape` is V over it |
+| `speed_match` | The rotation speed at R / `parabolic_speed` | None of its own. `alpha` is `reach` × `speed_match` / `orbit_shape` |
+| `in_plane_share` | 1 − sin²(tilt) cos²(turn) | The share of the pull that stretches the disk in its own plane; a tilted disk with turn near 0° or 180° loses most of it (CHAR-0) |
 
 - **Two more numbers need more than the moca model,** so they are functions of their own.
   `turns_since_moca` needs a time: a disk's features grow on its own clock, so the time since the moca
   is counted in turns of that disk's edge (time × the turning rate at R / 2π). `viewing_angles` needs
   the viewpoint: it says how nearly face-on the orbit plane and each disk are seen, which decides what
   shows and not what forms.
+- **As a `simr` metric:** `pass_predictors` ([metrics.md](metrics.md#the-methods)) gives all of this for any
+  model, so a run records it in its catalog. It takes `"inputs": ["sim.model"]` and runs no particles.
 - **`THRESHOLDS`** holds the published values as rows of `predictor`, `value`, `below`, `above` and
   `source`. They are guides: the papers used other galaxy models, and every strength threshold was
   measured for a flat disk turning with the orbit.

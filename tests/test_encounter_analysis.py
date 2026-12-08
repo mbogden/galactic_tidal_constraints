@@ -592,6 +592,11 @@ def test_predictors_of_the_ideal_target():
     assert orbit["orbit_shape"] == pytest.approx(1.0, rel=1e-12) and orbit["mass_ratio"] == 1.0
     assert orbit["sweep_time"] == pytest.approx(ea.sweep_time(ideal, NO_FRICTION))
     assert disk["reach"] == pytest.approx(2.0) and disk["tilt"] == 0.0
+    assert orbit["parabolic_speed"] == pytest.approx(orbit["moca_speed"], rel=1e-12)
+    # The blends each is exactly: P from reach and felt mass, alpha from reach, speed match and orbit shape
+    assert disk["P"] == pytest.approx(disk["felt_mass"] / disk["reach"] ** 3, rel=1e-12)
+    assert disk["alpha"] == pytest.approx(disk["reach"] * disk["speed_match"] / orbit["orbit_shape"], rel=1e-12)
+    assert disk["in_plane_share"] == 1.0
     # Each number is its formula, from the galaxy's own numbers at the disk's edge
     radius, mass = 0.7725, 2.108
     assert disk["rotation_speed"] == pytest.approx(float(ea.rotation_speed(radius, mass, NO_FRICTION)))
@@ -690,13 +695,15 @@ def test_predictors_keep_the_dynamic_symmetry():
     k = 4.0
     scaled = model * np.array([1, 1, 1, 2, 2, 2, k, k, 1, 1, 1, 1, 1, 1.0])
     found = ea.predictors(scaled, WALLIN)
-    kept = ("tilt", "turn", "P", "S", "alpha", "signed_alpha", "impulse_over_rotation", "binding_depth", "reach")
+    kept = ("tilt", "turn", "P", "S", "alpha", "signed_alpha", "impulse_over_rotation", "binding_depth", "reach",
+            "felt_mass", "speed_match", "in_plane_share")
     for disk in ("disk1", "disk2"):
         assert [found[disk][name] for name in kept] == pytest.approx([base[disk][name] for name in kept], rel=1e-4)
         for name in ("rotation_speed", "turning_rate", "escape_speed", "impulse"):
             assert found[disk][name] == pytest.approx(2 * base[disk][name], rel=1e-4)
     assert found["orbit"]["orbit_shape"] == pytest.approx(base["orbit"]["orbit_shape"], rel=1e-4)
     assert found["orbit"]["sweep_time"] == pytest.approx(base["orbit"]["sweep_time"] / 2, rel=1e-4)
+    assert found["orbit"]["parabolic_speed"] == pytest.approx(2 * base["orbit"]["parabolic_speed"], rel=1e-4)
 
 
 def test_turns_since_moca_counts_each_disks_own_turns():

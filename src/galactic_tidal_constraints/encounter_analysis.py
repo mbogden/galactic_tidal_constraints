@@ -1,7 +1,7 @@
 """Encounter analysis: one encounter looked at from any moment and in any frame.
 
 A helper beside `simr`, for the characterization experiments and for target work (`tng` imports it).
-It imports `simr.simulation` only; `simr` never imports it.
+It imports `simr.simulation` only. Of `simr`, only the Metrics stage imports it, for the metrics that call it.
 
 Terms:
     model           any 14 inputs for SPAM (`simulation.PARAM_NAMES`). A model sets its own clock: t = 0 is
@@ -706,8 +706,9 @@ THRESHOLDS = (
 
 # The numbers `predictors` gives for each disk, in order.
 DISK_PREDICTORS = ("tilt", "turn", "P", "S", "alpha", "signed_alpha", "impulse", "impulse_over_rotation",
-                   "binding_depth", "reach", "rotation_speed", "turning_rate", "escape_speed", "mass_inside")  # fmt: skip
-ORBIT_PREDICTORS = ("moca_distance", "moca_speed", "mass_ratio", "orbit_shape", "sweep_time")
+                   "binding_depth", "reach", "rotation_speed", "turning_rate", "escape_speed", "mass_inside",
+                   "felt_mass", "speed_match", "in_plane_share")  # fmt: skip
+ORBIT_PREDICTORS = ("moca_distance", "moca_speed", "mass_ratio", "orbit_shape", "sweep_time", "parabolic_speed")
 
 
 def tidal_strength(companion_mass: float, mass_inside: float, radius: float, distance: float) -> float:
@@ -792,8 +793,10 @@ def predictors(moca_model: np.ndarray | list[float], config: SimulatorConfig = S
             "moca_distance", "moca_speed": d and V.
             "mass_ratio": mass2 / mass1.
             "orbit_shape": V / the parabolic speed at d. 1 is parabolic, above it the pair never returns,
-                below it is bound. Always with the 1/r**2 force past each galaxy's edge.
+                below it is bound. Its square is kinetic / |potential| energy at the moca. Always with the
+                1/r**2 force past each galaxy's edge.
             "sweep_time": `sweep_time`.
+            "parabolic_speed": `parabolic_speed` at d, with that force.
         "disk1", "disk2" (`DISK_PREDICTORS`), for a disk of radius R = its rout:
             "tilt", "turn": the disk's two angles (`MOCA_NAMES`).
             "P": `tidal_strength`, with the galaxy's mass inside R and the companion's whole mass.
@@ -806,6 +809,12 @@ def predictors(moca_model: np.ndarray | list[float], config: SimulatorConfig = S
             "binding_depth": escape speed / rotation speed at R / 2.
             "reach": d / R. Below 1 the pass goes through the disk.
             "rotation_speed", "turning_rate", "escape_speed", "mass_inside": the galaxy's own, at R.
+            "felt_mass": the companion's whole mass / the galaxy's mass inside R. P is felt_mass / reach**3.
+            "speed_match": the rotation speed at R / the parabolic speed. alpha is reach x speed_match /
+                orbit_shape.
+            "in_plane_share": 1 - sin(tilt)**2 cos(turn)**2, the share of the companion's pull at the moca
+                that lies in the disk's plane. 1 for a flat disk, 0 for a disk square to the line between
+                the centers.
 
     Raises:
         ValueError: not a moca model, or `sweep_time` can't be measured.
@@ -814,12 +823,14 @@ def predictors(moca_model: np.ndarray | list[float], config: SimulatorConfig = S
     d, speed = values["moca_distance"], values["moca_speed"]
     falls = replace(config, far_force="inverse_square")
     swept = sweep_time(moca_model, config)
+    parabolic = parabolic_speed(d, values["mass1"], values["mass2"], falls)
     out = {"orbit": {
         "moca_distance": d,
         "moca_speed": speed,
         "mass_ratio": values["mass2"] / values["mass1"],
-        "orbit_shape": speed / parabolic_speed(d, values["mass1"], values["mass2"], falls),
+        "orbit_shape": speed / parabolic,
         "sweep_time": swept,
+        "parabolic_speed": parabolic,
     }}  # fmt: skip
     for n in (1, 2):
         mass, companion, radius = values[f"mass{n}"], values[f"mass{3 - n}"], values[f"rout{n}"]
@@ -845,6 +856,9 @@ def predictors(moca_model: np.ndarray | list[float], config: SimulatorConfig = S
             "turning_rate": turning,
             "escape_speed": float(escape_speed(radius, mass, config, n)),
             "mass_inside": inside,
+            "felt_mass": companion / inside,
+            "speed_match": rotation / parabolic,
+            "in_plane_share": float(1 - (np.sin(np.radians(tilt)) * np.cos(np.radians(values[f"turn{n}"]))) ** 2),
         }
         out[f"disk{n}"] = {name: disk[name] for name in DISK_PREDICTORS}
     return out
