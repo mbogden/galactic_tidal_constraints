@@ -27,6 +27,8 @@ composite are written to the run's record in the catalog (`load_metrics` reads t
 entry runs on every simulation, and every `img_metrics` entry on every (simulation, image) pair, with no
 per-entry filters. A metric's inputs are simr items; simr computes (or loads) what they need even when
 nothing else asks for those items, so an orbit-only request with `sim_metrics` never builds an image.
+One item isn't simulated at all: `sim.model`, the 14 inputs themselves, so a metric worked out from them
+alone (with `needs_config`, the simulator's settings too) runs nothing but its own code.
 Entries are checked against the metrics table (`metrics.METHODS`) before anything runs.
 
 A `composite` section turns the scalar metrics into one number per model (`metrics.composite`, a weighted
@@ -272,6 +274,7 @@ SIM_INPUT_KINDS = {
     "sim.search_orbit": "orbit",
     "sim.particles": "particles",
     "sim.unperturbed": "particles",
+    "sim.model": "model",  # the task's own 14 inputs: not in SIM_DATA, so asking for it simulates nothing
 }
 
 
@@ -1244,6 +1247,7 @@ def _run_model(task: _ModelTask) -> dict:
         else:
             outcome["status"]["sim"][s] = "reused" if stored and not computed else "ran"  # reused: nothing computed
         outcome["seconds"]["sim"][s] = time.perf_counter() - start
+        model_item = {"sim.model": task.params}  # for the metrics that read the model, not a simulation of it
         # Derived entries made from this simulation's items, in order; a failure is that entry's alone,
         # and reaches only what uses it
         sim_made, sim_failed = {}, {}
@@ -1258,8 +1262,8 @@ def _run_model(task: _ModelTask) -> dict:
                     _save_derived(folder, record, entry, task.derived_made_from[entry["name"]], name, None,
                                   sim_made[f"drv.{entry['name']}"])
         for k, entry in enumerate(task.sim_metric_configs):
-            _run_metric(task, entry, (externals, sim_made, values), sim_failed,
-                        outcome, "sim_metrics", (s, k), f"simulator {number}, sim_metrics[{k}]")
+            _run_metric(task, entry, (externals, sim_made, values, model_item), sim_failed, outcome,
+                        "sim_metrics", (s, k), f"simulator {number}, sim_metrics[{k}]", config)
         for i, image_config in enumerate(task.image_configs):
             if not image_items:
                 outcome["status"]["img"][s, i] = "empty"
@@ -1290,7 +1294,7 @@ def _run_model(task: _ModelTask) -> dict:
             outcome["status"]["img"][s, i] = "ran" if image_computed else "reused"
             outcome["seconds"]["img"][s, i] = time.perf_counter() - start
             img_made, img_failed = {}, dict(sim_failed)
-            sources = (externals, img_made, sim_made, made, values)
+            sources = (externals, img_made, sim_made, made, values, model_item)
             for entry in img_derived:
                 _derive(task, entry, sources, img_made, img_failed, f"simulator {number}, image {i}")
             for item in task.returned:
@@ -1305,7 +1309,7 @@ def _run_model(task: _ModelTask) -> dict:
                                       image_name(i), img_made[f"drv.{entry['name']}"])
             for k, entry in enumerate(task.img_metric_configs):
                 _run_metric(task, entry, sources, img_failed, outcome, "img_metrics", (s, i, k),
-                            f"simulator {number}, image {i}, img_metrics[{k}]")
+                            f"simulator {number}, image {i}, img_metrics[{k}]", config)
     return outcome
 
 
@@ -1344,9 +1348,10 @@ def _metric_cells(shape: tuple, entries: list[dict]) -> np.ndarray:
 
 
 def _run_metric(task: "_ModelTask", entry: dict, sources: tuple, failed: dict, outcome: dict, stage: str,
-                index: tuple, where: str) -> None:
+                index: tuple, where: str, config) -> None:
     """One metric cell: run the entry's method on its inputs (each found in the first of `sources` that
-    has it) and record the value, status, time and error. A failure (the method raised, its value failed
+    has it), with this simulation's config for a method that needs it, and record the value, status, time
+    and error. A failure (the method raised, its value failed
     `metrics.compute`'s checks, or a derived entry it uses is in `failed`) is this cell's alone: it's
     logged, and the simulation, image and other metrics move on."""
     start = time.perf_counter()
@@ -1355,7 +1360,8 @@ def _run_metric(task: "_ModelTask", entry: dict, sources: tuple, failed: dict, o
             if name in failed:
                 raise ValueError(f"its input {name} failed ({failed[name]})")
         arrays = [next(source[name] for source in sources if name in source) for name in entry["inputs"]]
-        value = metrics.compute(entry["method"], arrays, select=entry["select"], params=entry["params"])
+        value = metrics.compute(entry["method"], arrays, select=entry["select"], params=entry["params"],
+                                config=config)
     except Exception as error:
         logger.exception("model %d (id %s), %s (%s) failed", task.row, task.model_id, where, entry["method"])
         outcome["status"][stage][index] = "failed"

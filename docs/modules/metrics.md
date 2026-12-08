@@ -45,11 +45,12 @@ a descriptive method the reverse), and recorded in `metrics.METHODS` as a `Metri
 | `function` | The method itself: `function(*inputs, **settings)` |
 | `setup` | An optional one-time step (e.g. load a network), run the first time the method is used in a process; `None` for plain methods |
 | `weights` | `True` if the method can take weights as one more input, which must match its first input; `False` (the default) if it takes none |
+| `needs_config` | `True` if the method's value depends on the simulator's settings: it is also given the simulation's `SimulatorConfig`, as a `config` keyword argument. `False` (the default) if not |
 
 `metrics.table()` returns the same information as plain, JSON-ready data, for `simr`'s early checks
 and for higher-level programs.
 
-`metrics.compute(method, inputs, select=None, params=None)` runs one method on its input arrays and
+`metrics.compute(method, inputs, select=None, params=None, config=None)` runs one method on its input arrays and
 checks both sides against the declaration. Each input must fit its kind's shape
 (`metrics.INPUT_SHAPES`; the table under Input kinds; the check itself is `metrics.check_input`), so a wrong array fails cleanly before the
 method runs, wherever it came from. The value: a scalar must be one finite float; a descriptive dict must
@@ -75,6 +76,7 @@ source (a `simr` item, or an external array given to `simr.run`; see Externals i
 | `particles` | `(n, 6)` float32: x, y, z, vx, vy, vz | `sim.particles`, `sim.unperturbed` |
 | `image` | `(height, width)` float32 in [0, 1] | `img.*` |
 | `weights` | `(n,)` float32: one value per row of the array it weighs | none yet; made by the Derived stage ([derived.md](derived.md)) or given as an external |
+| `model` | `(14,)`: the simulation's 14 inputs | `sim.model`. It comes from the request, so asking for it simulates nothing |
 
 ## Weights
 A method that can use weights says so (`weights=True` in its declaration) and has a `weights=None`

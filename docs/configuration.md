@@ -96,7 +96,8 @@ aren't part of `run.return`. With an output, their values are written to the run
 catalog ([modules/simr.md](modules/simr.md#the-output-catalog)). `simr` computes (or loads) the items an entry needs even when nothing else asks
 for them. An entry with an `img.*` input goes in `img_metrics` (one per simulation and image entry);
 an entry using only `sim.*` items goes in `sim_metrics` (one per simulation). `sim.timing` isn't a
-metric input.
+metric input. `sim.model` is one that needs no simulation: the model's 14 inputs, for a metric worked
+out from them alone; it can't be named in `return` or `save`, since the catalog already holds the models.
 
 ### Composite
 The `composite` section turns a model's scalar metrics into one number, the weighted mean of its
