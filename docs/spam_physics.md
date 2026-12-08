@@ -248,11 +248,110 @@ These shape the unit galaxy, so they change every force in the run.
   disk moves with it. The primary isn't slowed.
 - **Physics:** a massive body moving through a halo pulls a wake behind it, which drags on it, so orbits
   shrink and galaxies eventually merge. Real values of ln Λ are around 2 to 10. Wallin's 0.001 makes
-  friction about 0.1% of gravity; over a run it changes the orbit speed by roughly 1%. `sim` uses 0.1,
+  friction about 0.1% of gravity near r = 0.25 and about 22% just inside the edge, on a parabolic pass
+  ([why](#why-spams-friction-isnt-the-standard-formula)). `sim` uses 0.1,
   100 times stronger: a provisional value, chosen so friction actually affects the orbit, until fits
   to TNG targets set a better default.
 - **Quirk:** the density table is 0 past r = 2, so friction only acts while the secondary is inside
   r = 2. For wide encounters `lnl` has no effect at all.
+
+#### Why SPAM's friction isn't the standard formula
+`lnl` looks like the Coulomb logarithm in Chandrasekhar's formula, but the term doesn't behave like that
+formula, and no single value of ln Λ translates it. Treat `lnl` as a tuning constant with meaning only
+inside this code. It is kept as it is (decided 2026-11-12), because its values were calibrated with this
+term.
+
+**What the code reduces to.** Inside the primary's edge,
+
+`a_df = 10⁴ / (r_scale · s) · lnl · m2 · F(r) / v² · B(X)`, with `B(X) = erf(X) − 2X/√π · e^(−X²)` and `X
+= v / new_vr2_scaled(r)`,
+
+opposite the relative velocity. F(r) is the unit galaxy's pull (`sim.force`) and s is the primary's size
+scale. At Wallin's `r_scale` = 10 and s = 1 the first factor is 1000, so at `lnl` = 0.001 the whole
+coefficient is 1. Past r = 2s it is exactly 0. This form matches the tables to 1 part in 10⁷, and the
+full term predicts the angular momentum lost per step on real orbits (median ratio 1.00000, `"total"`
+normalization).
+
+**How it differs from the standard formula:**
+
+- **The density is enclosed mass, not local density.** `new_rho = new_mass / (4π r² dr)`, the mass inside
+  r over the volume of one table row's shell. `rho_total`, computed earlier in the same routine, uses the
+  shell's own mass; `new_rho` doesn't. At r = 1 it is about 2100 times the true density, and the table's
+  row width sets its size. Wallin et al. (2016) describe ρ as a density from concentric shells.
+- **The speed is compared with σ², not σ.** `df_sigma` reads `new_vr2`, so X = v / σ²_table where the
+  standard form is v / (√2 σ). This follows Wallin et al.'s Eq. 11 and 13, which set X = v/σ and σ =
+  v_r², so here the code matches the paper and the paper departs from the standard form. The table is
+  also built from the enclosed-mass density and converted with a factor of 100, where a squared speed in
+  these units would take 10. At r = 1 the table gives 2.92 against a true σ² of 0.154.
+- **The primary's mass doesn't enter.** ρ and σ² come from the unit galaxy, whatever `mass1` is. The drag
+  scales with `mass2` alone and only the secondary is slowed, so swapping which galaxy is the primary
+  changes the drag.
+- **It stops all at once at the edge.** The density table is 0 past r = 2s. The drag is close to its
+  largest there: on a parabolic pass (`m1` = 1, `m2` = 0.5) it peaks at r = 1.78 and is still 91% of that
+  peak in the last row, then drops to 0 in one row.
+
+**Strength by distance.** Reading from the force table does give the drag a dependence on distance, but
+not the standard one. F(r) falls outward across most of the galaxy (about 2.3, 0.85 and 0.28 at r = 0.47,
+1 and 1.9). The drag still rises outward at a fixed speed, because B is small until σ²_table falls toward
+0 near the edge. At v = 1 the drag is 0.2, 0.34, 1, 4.5 and 11.2 times its value at r = 1, at r = 0.25,
+0.5, 1, 1.5 and 1.9. So on that parabolic pass SPAM's drag grows about 15 times from r = 0.25 to r =
+1.78, where the standard formula, with any fixed ln Λ, falls about 300 times over the same range and
+keeps falling to the edge. The exception is the very center: SPAM's drag rises again inside about r =
+0.1, and at high speed (v = 3) that inner rise is its maximum. A constant like `lnl` can set the overall
+strength but not this shape.
+
+**The drag itself, against the standard formula:**
+
+| r | Speed v | B, code | SPAM, `lnl` = 0.001 | Standard, ln Λ = 1 |
+|---:|---:|---:|---:|---:|
+| 0.05 | 3.38 | 0.055 | 0.050 | 6.51 |
+| 0.1 | 3.09 | 0.022 | 0.010 | 4.14 |
+| 0.25 | 2.67 | 0.022 | 0.006 | 1.39 |
+| 0.55 | 2.15 | 0.044 | 0.009 | 0.31 |
+| 1 | 1.71 | 0.123 | 0.018 | 0.069 |
+| 1.5 | 1.41 | 0.506 | 0.055 | 0.013 |
+| 1.78 | 1.30 | 0.988 | **0.092** | 0.004 |
+| 1.999 | 1.23 | 1.000 | 0.083 | 0.002 |
+
+*Unit galaxy, `m1` = 1, `m2` = 0.5, on a parabolic pass. ln Λ only rescales the last column, so no value
+of either constant makes the two columns match.*
+
+**Why it peaks just inside the edge.** Past the center, B is what makes the drag rise, and B stops rising
+once it reaches 1, at r ≈ 1.78 on this pass. From there the drag is proportional to F(r) / v², which
+falls slowly outward, so the drag falls about 9% by the last row and then drops to 0. A faster pass
+reaches B = 1 sooner, so the peak moves inward: at a fixed speed it is at r = 1.82, 1.71 and 1.59 for v =
+1, 1.5 and 2. By v = 3 the inner rise is the largest value.
+
+**The same pass, in more detail:**
+
+| r | Speed v | `new_rho` ÷ true density | B, code | B, standard | Equivalent ln Λ | Drag ÷ gravity |
+|---:|---:|---:|---:|---:|---:|---:|
+| 0.1 | 3.09 | 102 | 0.022 | 0.999 | 0.002 | 0.08% |
+| 0.25 | 2.67 | 202 | 0.022 | 0.999 | 0.004 | 0.10% |
+| 0.5 | 2.22 | 566 | 0.039 | 0.999 | 0.02 | 0.26% |
+| 1 | 1.71 | 2125 | 0.123 | 1.000 | 0.26 | 1.4% |
+| 1.5 | 1.41 | 8475 | 0.508 | 1.000 | 4.3 | 8.5% |
+| 1.9 | 1.26 | 33875 | 1.000 | 1.000 | 34 | 21% |
+| 1.995 | 1.23 | 49156 | 1.000 | 1.000 | 49 | 22% |
+
+*Unit galaxy, `m1` = 1, `m2` = 0.5, `lnl` = 0.001, at the parabolic speed for each distance. "Standard"
+uses this galaxy's true density and Jeans dispersion. Equivalent ln Λ is what the standard formula would
+need to match the drag. Drag and equivalent ln Λ scale with `lnl`; the standard formula grows with
+`mass1` and this term doesn't, so the equivalent also depends on `mass1`.*
+
+**Why 0.001.** Holincheck et al. (2016) state that ln Λ "is not a free parameter", that the value
+"includes conversion factors between simulation units and physical units", and that 0.001 was adopted "to
+produce a comparable amount of orbit decay in our code to match the typical behaviour of the N-body
+simulations". So the overall strength was calibrated against N-body runs, presumably with this same term
+in place. They also say the drag can match or exceed gravity for one or more time steps. It is not known
+how well that calibration holds outside the cases it was made for, or how much the shape above changes
+real orbits.
+
+**Consequences:**
+- `lnl` values can't be compared with ln Λ from the literature, or moved from this code to another.
+- Changing `r_scale`, a mass, or the primary's size also changes friction at a fixed `lnl`.
+- If a single `lnl` can't reproduce a target's orbit, the cause may be the term's shape, which no value
+  of `lnl` can fix.
 
 #### `far_force`: the force past a galaxy's edge
 - **Code:** every table lookup goes through `df_force` (df_module.f90). `"wallin"`: the original, the
