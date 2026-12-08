@@ -183,7 +183,7 @@ box-frame values in physical units; why each step is what it is, is in
 | `core_velocity(positions, velocities, masses, center, radius)` | (3,), the mass-weighted mean velocity of the particles within `radius` of `center`. Units as given. No particle inside is an error |
 | `hubble_rate(scale_factor)` | H at that snapshot, in km/s per kpc (0.06774 today) |
 | `relative_to(positions, velocities, center, center_velocity, scale_factor, hubble_flow=True)` | `(positions, velocities)` relative to the center, in kpc and km/s. With `hubble_flow` on, H × position is added to the velocities |
-| `orbit_rotation(relative_position, relative_velocity)` | (3, 3) rotation `R`: x toward the secondary, z along position × velocity. A head-on pair is an error |
+| `orbit_frame_rotation(relative_position, relative_velocity)` | (3, 3) rotation `R`: x toward the secondary, z along position × velocity. A head-on pair is an error |
 
 One target, start to finish (`a` is the row's `scale_factor`; `p_pos`, `s_pos` its two `SubhaloPos`):
 
@@ -199,7 +199,7 @@ moving = {side: tng.core_velocity(positions[stars], velocities[stars], archive["
           for side in "ps"}                                                          # each nucleus's velocity
 
 secondary = tng.relative_to(nucleus["s"], moving["s"], nucleus["p"], moving["p"], a)
-R = tng.orbit_rotation(*secondary)
+R = tng.orbit_frame_rotation(*secondary)
 positions, velocities = tng.relative_to(positions, velocities, nucleus["p"], moving["p"], a)
 positions, velocities = positions @ R.T, velocities @ R.T                            # the same for a spin
 ```
@@ -213,6 +213,10 @@ positions, velocities = positions @ R.T, velocities @ R.T                       
   past orbit in this frame. Only the target snapshot has a measured nucleus velocity.
 
 ## Disk angles: `disk_angles(spin)`
+`disk_angles` and `orbit_frame_rotation` live in the encounter helper
+([encounter_analysis.md](encounter_analysis.md)); `tng` imports them, so `tng.disk_angles` and
+`tng.orbit_frame_rotation` are the same functions.
+
 Turns a disk's spin direction, in the frame SPAM will run in, into SPAM's two disk angles. Returns
 `(phi, theta)` in degrees, for `phi1`/`theta1` or `phi2`/`theta2`:
 

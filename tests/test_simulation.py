@@ -189,7 +189,7 @@ def test_config_defaults():
         "seed": 0, "n1": 1000, "n2": 1000, "heat1": 0.0, "heat2": 0.0, "heat_mode": "centered",
         "lnl": 0.1, "r_scale": 10.0, "m_halo": 5.8, "m_bulge": 0.3333, "h_bulge": 0.2, "h_disk": 1.0,
         "normalization": "total", "far_force": "wallin", "r_half1": None, "r_half2": None,
-        "start": "pass", "start_pass": 1, "no_pass": -5.0,
+        "disk_power": 1.0, "start": "pass", "start_pass": 1, "no_pass": -5.0,
     }  # fmt: skip
 
 
@@ -623,3 +623,139 @@ def test_sizes_reach_the_particles():
 def test_force_rejects_an_unknown_galaxy():
     with pytest.raises(ValueError):
         sim.force(1.0, FAR, galaxy=3)
+
+
+# --- CHAR-0: snapshots of one run ---------------------------------------------------------------------
+
+SNAP = replace(SMALL, seed=2)
+
+
+def test_snapshots_shape_and_times():
+    start = sim.get_timing(PARAMS, SNAP)["t_start"]
+    times = [start, start / 2, -0.5, 0.0]
+    particles, snapshot_times = sim.simulate_snapshots(PARAMS, times, SNAP)
+    assert particles.shape == (4, 31, 6)
+    assert snapshot_times.shape == (4,)
+    assert np.isfinite(particles).all()
+    # Each moment is moved to a step; the one for 0 is a full run's end, 1 to 2 steps past now
+    np.testing.assert_allclose(snapshot_times, times, atol=0.0021)
+
+
+def test_snapshots_start_and_end_are_the_single_calls():
+    start = sim.get_timing(PARAMS, SNAP)["t_start"]
+    particles, _ = sim.simulate_snapshots(PARAMS, [start, 0.0], SNAP)
+    np.testing.assert_array_equal(particles[0], sim.initial_state(PARAMS, SNAP))
+    np.testing.assert_array_equal(particles[1], sim.simulate_particles(PARAMS, SNAP))
+
+
+def test_snapshot_centers_lie_on_the_orbit():
+    orbit = sim.simulate_orbit(PARAMS, SNAP)
+    times = [orbit[100, 6], orbit[2500, 6], orbit[-300, 6]]
+    particles, snapshot_times = sim.simulate_snapshots(PARAMS, times, SNAP)
+    np.testing.assert_array_equal(particles[:, -1], orbit[[100, 2500, -300], :6])
+    np.testing.assert_allclose(snapshot_times, times, atol=1e-9)
+
+
+def test_snapshots_use_the_configs_start():
+    fixed = replace(SNAP, start=-3.0)
+    particles, snapshot_times = sim.simulate_snapshots(PARAMS, [-3.0, 0.0], fixed)
+    np.testing.assert_allclose(snapshot_times[0], -3.0)
+    np.testing.assert_array_equal(particles[0], sim.initial_state(PARAMS, fixed))
+    np.testing.assert_array_equal(particles[1], sim.simulate_particles(PARAMS, fixed))
+
+
+def test_snapshots_go_past_now():
+    particles, snapshot_times = sim.simulate_snapshots(PARAMS, [0.0, 1.5], SNAP)
+    np.testing.assert_array_equal(particles[0], sim.simulate_particles(PARAMS, SNAP))
+    np.testing.assert_allclose(snapshot_times[1], 1.5, atol=0.001)
+    assert not np.allclose(particles[1], particles[0])
+    # The future is the same orbit carried on: the centers' path for that many steps ends on it
+    start = sim.get_timing(PARAMS, SNAP)["t_start"]
+    orbit = jspam.run_orbit(sim._spam_params(PARAMS), n_steps=int(round((1.5 - start) / 0.001)),
+                            t_start=start, **sim._orbit_args(SNAP))
+    np.testing.assert_array_equal(particles[1][-1], orbit[-1, :6])
+
+
+def test_snapshots_use_the_far_force():
+    """The far force reaches the snapshot run, with a fixed start."""
+    config = replace(SNAP, start=-4.0, far_force="inverse_square")
+    particles, snapshot_times = sim.simulate_snapshots(PARAMS, [-4.0, 0.0], config)
+    np.testing.assert_array_equal(particles[0], sim.initial_state(PARAMS, config))
+    np.testing.assert_array_equal(particles[1], sim.simulate_particles(PARAMS, config))
+    assert not np.array_equal(particles[1], sim.simulate_particles(PARAMS, replace(config, far_force="wallin")))
+
+
+def test_snapshots_reject_bad_times():
+    start = sim.get_timing(PARAMS, SNAP)["t_start"]
+    for times in [[start - 1.0, 0.0], [0.0, -1.0], [0.0, 31.0], []]:
+        with pytest.raises(ValueError):
+            sim.simulate_snapshots(PARAMS, times, SNAP)
+
+
+# --- CHAR-0: an orbit that ends at another time ----------------------------------------------------------
+
+
+def test_orbit_until_0_is_the_default():
+    np.testing.assert_array_equal(sim.simulate_orbit(PARAMS, SNAP, until=0.0), sim.simulate_orbit(PARAMS, SNAP))
+
+
+def test_orbit_until_a_later_time_carries_the_same_run_on():
+    orbit = sim.simulate_orbit(PARAMS, SNAP)
+    longer = sim.simulate_orbit(PARAMS, SNAP, until=1.5)
+    np.testing.assert_array_equal(longer[: len(orbit)], orbit)
+    np.testing.assert_allclose(longer[-1, 6], 1.5, atol=0.0005 + 1e-9)
+    particles, snapshot_times = sim.simulate_snapshots(PARAMS, [1.5], SNAP)
+    np.testing.assert_array_equal(longer[-1, :6], particles[0][-1])
+    np.testing.assert_allclose(longer[-1, 6], snapshot_times[0], atol=1e-9)
+
+
+def test_orbit_until_an_earlier_time_stops_the_same_run_early():
+    orbit = sim.simulate_orbit(PARAMS, SNAP)
+    shorter = sim.simulate_orbit(PARAMS, SNAP, until=-1.0)
+    np.testing.assert_array_equal(shorter, orbit[: len(shorter)])
+    np.testing.assert_allclose(shorter[-1, 6], -1.0, atol=0.0005 + 1e-9)
+    start = sim.get_timing(PARAMS, SNAP)["t_start"]
+    assert sim.simulate_orbit(PARAMS, SNAP, until=start).shape == (1, 7)  # the start alone
+
+
+def test_orbit_until_rejects_bad_times():
+    start = sim.get_timing(PARAMS, SNAP)["t_start"]
+    for until in [start - 1.0, 30.5, float("nan"), float("inf")]:
+        with pytest.raises(ValueError):
+            sim.simulate_orbit(PARAMS, SNAP, until=until)
+
+
+# --- CHAR-0: how the disk particles are spread ----------------------------------------------------------
+
+
+def test_disk_power_1_is_the_default_run():
+    np.testing.assert_array_equal(
+        sim.simulate_particles(PARAMS, replace(SNAP, disk_power=1.0)), sim.simulate_particles(PARAMS, SNAP)
+    )
+    assert SimulatorConfig().disk_power == 1.0
+
+
+def test_a_smaller_disk_power_puts_more_particles_in_the_outer_disk():
+    rout1 = PARAMS[sim.PARAM_INDEX["rout1"]]
+    outer = []
+    for power in (1.0, 0.5, 0.0):
+        state = sim.unperturbed_particles(PARAMS, SimulatorConfig(n1=5000, n2=10, seed=1, disk_power=power))
+        outer.append(np.mean(np.linalg.norm(state[:5000, :3], axis=1) > 0.5 * rout1))
+    assert outer == pytest.approx([0.50, 0.65, 0.75], abs=0.03)
+
+
+def test_disk_power_reaches_every_particle_function_and_leaves_the_orbit_alone():
+    spread = replace(SNAP, disk_power=0.0)
+    start = sim.get_timing(PARAMS, spread)["t_start"]
+    particles, _ = sim.simulate_snapshots(PARAMS, [start, 0.0], spread)
+    np.testing.assert_array_equal(particles[0], sim.initial_state(PARAMS, spread))
+    np.testing.assert_array_equal(particles[1], sim.simulate_particles(PARAMS, spread))
+    assert not np.allclose(particles[1][:-1], sim.simulate_particles(PARAMS, SNAP)[:-1])
+    np.testing.assert_array_equal(particles[1][-1], sim.simulate_particles(PARAMS, SNAP)[-1])
+    np.testing.assert_array_equal(sim.simulate_orbit(PARAMS, spread), sim.simulate_orbit(PARAMS, SNAP))
+
+
+@pytest.mark.parametrize("power", [float("nan"), float("inf"), "1", None, True])
+def test_disk_power_must_be_a_finite_number(power):
+    with pytest.raises(ValueError, match="disk_power"):
+        SimulatorConfig(disk_power=power)

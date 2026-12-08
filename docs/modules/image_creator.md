@@ -76,6 +76,20 @@ the model it came from, and the simulator's `n1` and `n2`. Returns `float32`, `(
 
 Any failed check is a `ValueError`.
 
+## `create_snapshot_images(snapshots, params, n1, n2, config)`
+Takes one run's particles at several moments, shape `(moments, n1 + n2 + 1, ≥6)` (`sim.simulate_snapshots`),
+and returns one image per moment: `float32`, `(moments, height, width)`, in [0, 1].
+
+- **One frame for every moment:** the model's own, as in `create_image`. The view stays still and the
+  secondary moves across it, so the images line up with each other and with the model image.
+- **Each image is made as `create_image` makes one**, steps 2 to 6, and divided by its own max. So the
+  moment at now is exactly `create_image`'s result for the run's end, and brightness can't be compared
+  from one moment to the next.
+- **The center row isn't checked** against the model's secondary: away from now it's somewhere else.
+  The shape is checked (`ValueError`).
+
+In `simr` it is `img.snapshots` ([simr.md](simr.md#snapshots-of-one-run)).
+
 ## `to_png(image, path)`
 Writes an 8-bit grayscale PNG: values in [0, 1] become 0–255 (others clipped), row 0 at the top. For
 looking at an image only; standard library (`zlib`, `struct`), no dependency.

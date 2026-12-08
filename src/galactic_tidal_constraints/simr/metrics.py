@@ -23,6 +23,7 @@ Inputs are declared by kind, not by item, so the same method works on arrays fro
   particles: (n, 6) float32: x, y, z, vx, vy, vz (`sim.particles`, `sim.unperturbed`)
   image:     (height, width) float32 in [0, 1] (`img.*`)
   weights:   (n,) float32: one value per row of the array it weighs
+  model:     (14,): the simulation's 14 inputs (`sim.model`), for a metric worked out from them alone
 
 Weights are optional. A method that can use them says so (`Metric.weights` is True) and has a
 `weights=None` argument; they come as one extra input after the declared ones. Without them every
@@ -40,10 +41,12 @@ from typing import Callable
 
 import numpy as np
 
+from galactic_tidal_constraints import encounter_analysis as ea
+
 # Each input kind's array shape (None: any length). `compute` checks every input against its declared
 # kind before the method runs, so a wrong array fails cleanly wherever it came from (a simr item today,
 # an external array later).
-INPUT_SHAPES = {"orbit": (None, 7), "particles": (None, 6), "image": (None, None), "weights": (None,)}
+INPUT_SHAPES = {"orbit": (None, 7), "particles": (None, 6), "image": (None, None), "weights": (None,), "model": (14,)}
 INPUT_KINDS = tuple(INPUT_SHAPES)
 KINDS = ("scalar", "descriptive")
 
@@ -66,6 +69,9 @@ class Metric:
             load a network and its weights). None for plain methods.
         weights: True if the method can take weights, as one more input after `inputs`; they must
             match its first input (`weights_kind`, `check_weights`). False: it takes none.
+        needs_config: True if the method is also given the simulation's `SimulatorConfig`, as a `config`
+            keyword argument: for a method whose value depends on the simulator's settings. A config
+            isn't an array, so it isn't an input, and the catalog already records it per simulator.
     """
 
     name: str
@@ -78,6 +84,7 @@ class Metric:
     function: Callable
     setup: Callable | None = None
     weights: bool = False
+    needs_config: bool = False
 
     @property
     def scalar_outputs(self) -> tuple[str, ...]:
@@ -99,12 +106,14 @@ def metric(
     outputs: dict[str, tuple[int, ...]] | None = None,
     setup: Callable | None = None,
     weights: bool = False,
+    needs_config: bool = False,
 ) -> Callable:
     """Register a metric method in `METHODS`, checking its declaration as the module is imported.
 
     A scalar method declares `best` and `range` and no `outputs`; a descriptive method declares
     `outputs` (key -> shape, () for one float) and neither `best` nor `range`. A method that can
-    use weights declares `weights=True` and takes them as a `weights=None` argument.
+    use weights declares `weights=True` and takes them as a `weights=None` argument. A method that
+    depends on the simulator's settings declares `needs_config=True` and takes a `config` argument.
     """
 
     def register(function: Callable) -> Callable:
@@ -141,6 +150,7 @@ def metric(
             function=function,
             setup=setup,
             weights=weights,
+            needs_config=needs_config,
         )
         return function
 
@@ -149,13 +159,14 @@ def metric(
 
 def table() -> dict[str, dict]:
     """The metrics table as plain data (JSON-ready), one entry per method, for checks and higher-level
-    code: kind, inputs, weights (whether it can take them), settings, best, range and outputs, as
-    declared."""
+    code: kind, inputs, weights (whether it can take them), needs_config, settings, best, range and
+    outputs, as declared."""
     return {
         name: {
             "kind": m.kind,
             "inputs": list(m.inputs),
             "weights": m.weights,
+            "needs_config": m.needs_config,
             "settings": dict(m.settings),
             "best": m.best,
             "range": None if m.range is None else list(m.range),
@@ -186,7 +197,8 @@ def check_input(kind: str, value, where: str) -> None:
         raise ValueError(f"{where} must be a {kind!r} array, shape {shape}: got {got}")
 
 
-def compute(method: str, inputs: list[np.ndarray], select: str | None = None, params: dict | None = None):
+def compute(method: str, inputs: list[np.ndarray], select: str | None = None, params: dict | None = None,
+            config=None):
     """Run one registered method on its input arrays and check the value against its declaration.
 
     Args:
@@ -196,13 +208,16 @@ def compute(method: str, inputs: list[np.ndarray], select: str | None = None, pa
         select: for a descriptive method, the single-float output to return instead of the dict.
         params: settings passed to the method as keyword arguments (defaults for those left out come
             from the entry that was filled in against the declaration, not from here).
+        config: the simulation's `SimulatorConfig`, for a method that declares `needs_config`; other
+            methods ignore it.
 
     Returns:
         The method's float (a scalar method, or `select`), or its dict (a descriptive method).
 
     Raises:
         ValueError: the wrong number of inputs; an input doesn't fit its kind's shape
-        (`INPUT_SHAPES`); weights that are negative, not finite or all zero; the value doesn't match
+        (`INPUT_SHAPES`); weights that are negative, not finite or all zero; no config for a method
+        that needs one; the value doesn't match
         the declaration, or it holds NaN or inf — a metric failure. Whatever the method itself raises
         is not caught.
     """
@@ -217,6 +232,10 @@ def compute(method: str, inputs: list[np.ndarray], select: str | None = None, pa
     for j, (kind, value) in enumerate(zip(m.inputs, inputs)):
         check_input(kind, value, f"{method}: input {j}")
     keywords = dict(params or {})
+    if m.needs_config:
+        if config is None:
+            raise ValueError(f"{method} needs the simulation's config: got none")
+        keywords["config"] = config
     if len(inputs) > len(m.inputs):
         check_input(weights_kind(m), inputs[-1], f"{method}: the weights")
         keywords["weights"] = check_weights(inputs[-1], inputs[0], m.inputs[0], f"{method}: the weights")
@@ -593,6 +612,58 @@ def pca_difference(
     if orientation_weight:
         value += orientation_weight * (1.0 - abs(float(pcas[0]["vectors"][0] @ pcas[1]["vectors"][0])))
     return float(value)
+
+
+# --- The tidal predictors: what the literature says should decide a pass's features -----------------------
+
+PASS_PREDICTORS_OUTPUTS = {
+    **{name: () for name in ea.ORBIT_PREDICTORS},
+    "time_since_moca": (),
+    "view_orbit": (),
+    **{f"disk{n}_{name}": () for n in (1, 2) for name in (*ea.DISK_PREDICTORS, "turns", "view")},
+}  # fmt: skip
+
+
+@metric("descriptive", ["model"], outputs=PASS_PREDICTORS_OUTPUTS, needs_config=True)
+def pass_predictors(model: np.ndarray, config) -> dict:
+    """Every tidal predictor of a model's most recent pass, from its 14 inputs and the simulator's settings.
+
+    The math is `encounter_analysis`'s (`to_moca_model`, `predictors`, `turns_since_moca`, `viewing_angles`);
+    this only lays it out flat. Both disks are in one entry because they come from one orbit. Nothing but
+    that orbit is run. A model with no pass to measure raises `ValueError`: in `simr`, a failed cell.
+
+    Returns:
+        The orbit's numbers (`encounter_analysis.ORBIT_PREDICTORS`), "time_since_moca" and "view_orbit"
+        (degrees), and for each disk "disk1_..." and "disk2_...": its numbers
+        (`encounter_analysis.DISK_PREDICTORS`), "turns" (the time since the moca in turns of its edge) and
+        "view" (degrees off its axis).
+    """
+    moca, rotation, t_moca = ea.to_moca_model(model, config)
+    found = ea.predictors(moca, config)
+    turns = ea.turns_since_moca(moca, -t_moca, config)
+    views = ea.viewing_angles(moca, rotation.T)
+    out = {**found["orbit"], "time_since_moca": -t_moca, "view_orbit": views["orbit"]}
+    for n in (1, 2):
+        out.update({f"disk{n}_{name}": value for name, value in found[f"disk{n}"].items()})
+        out[f"disk{n}_turns"], out[f"disk{n}_view"] = turns[n - 1], views[f"disk{n}"]
+    return out
+
+
+@metric("descriptive", ["model"], outputs={f"disk{n}_{name}": () for n in (1, 2) for name in ea.THROUGH_DISK}, needs_config=True)  # fmt: skip
+def through_disk(model: np.ndarray, config) -> dict:
+    """Whether the companion comes through each disk in a model's most recent pass, or only near it.
+
+    The math is `encounter_analysis.through_disk`'s. It is apart from `pass_predictors` because it runs the
+    orbit much further, out to t = 30 past the moca; ask for it only when wanted. "crossing" is
+    `encounter_analysis.NO_CROSSING` when there is no crossing, with "crosses" 0, since a metric can't hold
+    inf. A model with no pass to measure raises `ValueError`: in `simr`, a failed cell.
+
+    Returns:
+        "disk1_..." and "disk2_..." of `encounter_analysis.THROUGH_DISK`.
+    """
+    moca, _, _ = ea.to_moca_model(model, config)
+    found = ea.through_disk(moca, config)
+    return {f"disk{n}_{name}": value for n in (1, 2) for name, value in found[f"disk{n}"].items()}
 
 
 # --- Composite: one number per model from the scalar metrics ---------------------------------------------

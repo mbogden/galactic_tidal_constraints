@@ -39,6 +39,13 @@ UNUSED_PARAMS = (0.3, 0.3, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0)
 # (SPAM's own lead, from getTStart).
 LEAD_FACTOR = 10.0
 
+# SPAM's step, in its time units.
+TIME_STEP = jspam.STEP
+
+# The latest moment `simulate_snapshots` can be asked for, in SPAM time: as far past now as the start-time
+# search looks back.
+SNAPSHOTS_UNTIL = jspam.SEARCH_WINDOW
+
 
 @dataclass(frozen=True)
 class SimulatorConfig:
@@ -73,6 +80,11 @@ class SimulatorConfig:
             galaxy's profile is stretched to it at the same mass, so the force, the disk's starting speeds
             and how far friction reaches (the primary's edge) follow. None (the default) keeps the unit
             galaxy's own, about 0.47 (`half_mass_radius`). Giving either needs far_force="inverse_square".
+        disk_power: how both disks' particles are spread at the start: their surface density falls as
+            1 / r**disk_power, from each disk's inner radius (0.05) to its `rout`. 1 (the default, the
+            original) has as many particles in each ring of equal width; 0 is a uniform disk. A smaller
+            value puts more of the particles in the outer disk, where tidal features come from. The
+            particles have no mass, so the centers' orbit doesn't change; what an image shows does.
         start: when the run starts (SPAM time, now = 0; one unit is about 87 Myr).
             "pass" (the default): `LEAD_FACTOR` x rout1 / speed before a close pass, chosen by `start_pass`
                 from the passes back to t = -30 (see `find_passes`).
@@ -102,6 +114,7 @@ class SimulatorConfig:
     far_force: str = "wallin"
     r_half1: float | None = None
     r_half2: float | None = None
+    disk_power: float = 1.0
     start: str | float = "pass"
     start_pass: int = 1
     no_pass: str | float = -5.0
@@ -138,6 +151,8 @@ class SimulatorConfig:
                 raise ValueError(f"{name} must be positive: {value!r}")
             if self.far_force != "inverse_square":
                 raise ValueError(f'{name} needs far_force="inverse_square"')
+        if isinstance(self.disk_power, bool) or not isinstance(self.disk_power, (int, float, np.integer, np.floating))                 or not np.isfinite(self.disk_power):
+            raise ValueError(f"disk_power must be a finite number: {self.disk_power!r}")
         if isinstance(self.start, str):
             if self.start not in ("pass", "wallin"):
                 raise ValueError(f'start must be "pass", "wallin" or a negative number: {self.start!r}')
@@ -204,6 +219,37 @@ def unperturbed_particles(
     `initial_state`.
     """
     return jspam.initial_state(_spam_params(params), **_jspam_args(params, config, t_start=0.0))
+
+
+def simulate_snapshots(
+    params: np.ndarray | list[float],
+    times: np.ndarray | list[float],
+    config: SimulatorConfig = SimulatorConfig(),
+) -> tuple[np.ndarray, np.ndarray]:
+    """Run one SPAM simulation and return every particle at several moments of it.
+
+    The run is `simulate_particles`'s, step for step, with the same start; it is only looked at more than
+    once. So one run shows the same encounter at many times, instead of one run per time.
+
+    Args:
+        params: the 14 collision parameters, in `PARAM_NAMES` order, shape (14,).
+        times: the moments wanted, in SPAM time (now = 0), in increasing order.
+            None may be before the run's start (`get_timing`'s "t_start"), and each is moved to the nearest
+            step (steps are 0.001 apart).
+            0 is the end of a full run, where `simulate_particles` stops.
+            Times after 0 are the future: the run keeps stepping past now, up to t = 30. SPAM is only
+            reliable up to about the first close pass and the tails it makes, so trust far-future moments
+            less.
+        config: how to simulate, including the seed. The default is `SimulatorConfig()`.
+
+    Returns:
+        particles: x, y, z, vx, vy, vz of each particle at each moment, shape (len(times), n1 + n2 + 1, 6),
+            with rows as in `simulate_particles`. A moment at the start is exactly `initial_state`'s
+            result, and a moment at 0 is exactly `simulate_particles`'s.
+        snapshot_times: SPAM's own time at each moment, shape (len(times),). They differ from `times` by
+            the move to a step; the one for 0 is 1 to 2 steps past 0, as a full run's end is.
+    """
+    return jspam.run_snapshots(_spam_params(params), times, **_jspam_args(params, config))
 
 
 def get_timing(params: np.ndarray | list[float], config: SimulatorConfig = SimulatorConfig()) -> dict:
@@ -323,19 +369,40 @@ def _missing_pass_message(path: np.ndarray, found: int, wanted: int) -> str:
     return message
 
 
-def simulate_orbit(params: np.ndarray | list[float], config: SimulatorConfig = SimulatorConfig()) -> np.ndarray:
+def simulate_orbit(
+    params: np.ndarray | list[float], config: SimulatorConfig = SimulatorConfig(), until: float = 0.0
+) -> np.ndarray:
     """The secondary galaxy's center at every step of a run, with no particles (about 0.05 s).
 
     The primary's center stays at the origin, so this is the whole orbit. The centers' motion doesn't
     depend on the particles or the seed, so the last row is exactly where `simulate_particles` leaves the
     secondary's center.
 
+    Args:
+        until: when the orbit ends, in SPAM time. 0 (the default) is a full run's end, where
+            `simulate_particles` stops. Any other time from the run's start (`get_timing`'s "t_start") up
+            to 30 ends there instead, moved to the nearest step: the same run stopped early, or carried on
+            past t = 0. Its last row is exactly the center row of `simulate_snapshots` at that time.
+
     Returns:
         x, y, z, vx, vy, vz, t at the start and after each step, shape (n_steps + 1, 7), with n_steps
-        from `get_timing`.
+        from `get_timing` when `until` is 0.
+
+    Raises:
+        ValueError: `until` isn't a finite number, is before the run's start, or is after 30.
     """
     t_start = _choose_start(params, config)[0]
-    return jspam.run_orbit(_spam_params(params), t_start=t_start, **_orbit_args(config))
+    if until == 0:
+        return jspam.run_orbit(_spam_params(params), t_start=t_start, **_orbit_args(config))
+    if isinstance(until, bool) or not np.isfinite(until):
+        raise ValueError(f"until must be a finite time: {until!r}")
+    if until > SNAPSHOTS_UNTIL:
+        raise ValueError(f"until can't be later than {SNAPSHOTS_UNTIL:g}: {until!r}")
+    start = get_timing(params, config)["t_start"]  # the start the run really uses (SPAM's own, with "wallin")
+    if until < start - TIME_STEP / 2:
+        raise ValueError(f"until ({until!r}) is before the run's start ({start:.6f})")
+    n_steps = max(0, int(np.rint((until - start) / TIME_STEP)))
+    return jspam.run_orbit(_spam_params(params), n_steps=n_steps, t_start=t_start, **_orbit_args(config))
 
 
 def _spam_params(params: np.ndarray | list[float]) -> np.ndarray:
@@ -360,6 +427,7 @@ def _jspam_args(params: np.ndarray | list[float], config: SimulatorConfig, t_sta
         "heat1": config.heat1,
         "heat2": config.heat2,
         "heat_mode": config.heat_mode,
+        "disk_power": config.disk_power,
         **_orbit_args(config),
     }
 

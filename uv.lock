@@ -648,7 +648,7 @@ tng = [
 
 [package.metadata]
 requires-dist = [
-    { name = "jspam", git = "https://github.com/mbogden/JSPAM.git?rev=4c99688680d7be53e29493db25e1a706925630dd" },
+    { name = "jspam", git = "https://github.com/mbogden/JSPAM.git?rev=3856a788c7a7f9de710fa672be7ada20412ef7b6" },
     { name = "numpy" },
 ]
 
@@ -916,7 +916,7 @@ wheels = [
 [[package]]
 name = "jspam"
 version = "0.1.0"
-source = { git = "https://github.com/mbogden/JSPAM.git?rev=4c99688680d7be53e29493db25e1a706925630dd#4c99688680d7be53e29493db25e1a706925630dd" }
+source = { git = "https://github.com/mbogden/JSPAM.git?rev=3856a788c7a7f9de710fa672be7ada20412ef7b6#3856a788c7a7f9de710fa672be7ada20412ef7b6" }
 dependencies = [
     { name = "numpy" },
 ]

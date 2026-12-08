@@ -582,7 +582,7 @@ def test_json_style_numbers_are_accepted():
     assert result.simulators[0].lnl == 1 and result.simulators[0].start == -6
 
 
-# --- Step 12a: one task per model, through a map function ----------------------------------------------
+# --- Step 12a: one task per model (per simulation when nothing is saved there), through a map function ---
 
 
 def counting_map(calls):
@@ -596,11 +596,97 @@ def counting_map(calls):
     return run_all
 
 
-def test_each_model_is_one_task():
+TWO_ENTRIES = [SMALL, {**SMALL, "lnl": 0.01}]
+
+
+def test_each_model_is_one_task_when_its_folder_is_written(tmp_path):
     calls = []
-    simr.run(MODELS, request(["sim.orbit"], simulator=[SMALL, {**SMALL, "lnl": 0.01}]), map=counting_map(calls))
+    simr.run(MODELS, save_request(["sim.orbit"], simulator=TWO_ENTRIES), output=tmp_path, map=counting_map(calls))
     assert [task.row for task in calls] == [0, 1]
-    assert all(len(task.configs) == 2 for task in calls)  # a task holds every simulator entry of its model
+    assert all(task.numbers == [0, 1] and len(task.configs) == 2 for task in calls)  # every entry of its model
+
+
+def test_each_simulation_is_one_task_when_nothing_is_saved_in_a_models_folder(tmp_path):
+    calls = []
+    simr.run(MODELS, request(["sim.orbit"], simulator=TWO_ENTRIES), map=counting_map(calls))
+    assert [(task.row, task.numbers) for task in calls] == [(0, [0]), (0, [1]), (1, [0]), (1, [1])]
+    assert all(len(task.configs) == 1 for task in calls)
+    assert [task.configs[0].lnl for task in calls] == [0.1, 0.01, 0.1, 0.01]
+    calls.clear()  # an output folder alone (a catalog, nothing saved in the models' folders) doesn't change that
+    simr.run(MODELS, request(["sim.orbit"], simulator=TWO_ENTRIES), output=tmp_path, map=counting_map(calls))
+    assert len(calls) == 4
+
+
+def test_one_task_per_simulation_gives_the_same_results_as_one_per_model(tmp_path):
+    # The same request, split (nothing saved) and whole (saving makes one task per model).
+    wanted = ["sim.orbit", "sim.timing", "img.model", "drv.edges"]
+    req = {
+        "simulator": [{**SMALL, "seed": 3}, {**SMALL, "lnl": 0.01}, {**SMALL, "start": -4.0}],
+        "image": [{"width": 16, "height": 16, "primary_center": [4, 8], "secondary_center": [12, 8]}, {}],
+        "derived": [{"name": "edges", "method": "detect_edges", "inputs": ["img.model"]}],
+        "sim_metrics": [{"method": "orbit_time_error", "inputs": ["ext.orbit", "sim.search_orbit"]}],
+        "img_metrics": [{"method": "absolute_difference", "inputs": ["img.model", "img.unperturbed"]}],
+    }
+    orbit = sim.search_orbit(PARAMS, SimulatorConfig(**SMALL))
+    orbit = orbit[np.argsort(orbit[:, 6])]
+    split_calls, whole_calls = [], []
+    split = simr.run(MODELS, {**req, "run": {"return": wanted}}, externals={"orbit": orbit}, map=counting_map(split_calls))
+    whole = simr.run(MODELS, {**req, "run": {"return": wanted, "save": ["sim.timing"]}}, externals={"orbit": orbit},
+                     output=tmp_path, map=counting_map(whole_calls))
+    assert (len(split_calls), len(whole_calls)) == (6, 2)
+    for name in wanted:
+        assert split.data[name].shape == whole.data[name].shape
+        for index in np.ndindex(split.data[name].shape):
+            if name == "sim.timing":
+                assert split.data[name][index] == whole.data[name][index]
+            else:
+                np.testing.assert_array_equal(split.data[name][index], whole.data[name][index])
+    np.testing.assert_array_equal(split.sim_metrics.astype(float), whole.sim_metrics.astype(float))
+    np.testing.assert_array_equal(split.img_metrics.astype(float), whole.img_metrics.astype(float))
+    assert set(split.status["sim"].ravel()) == set(split.status["img"].ravel()) == {"ran"}
+    assert set(split.status["sim_metrics"].ravel()) == set(split.status["img_metrics"].ravel()) == {"ran"}
+    for stage in ("sim", "img", "sim_metrics", "img_metrics"):
+        assert split.status[stage].tolist() == whole.status[stage].tolist()
+        assert split.errors[stage].tolist() == whole.errors[stage].tolist()
+        assert split.seconds[stage].shape == whole.seconds[stage].shape
+
+
+def test_a_failed_simulation_is_alone_in_its_task():
+    # Entry 1 fails on this model (no pass, and no_pass="error"); entries 0 and 2 are other tasks and still run.
+    calls = []
+    result = simr.run(FIRST_APPROACH[None, :], request(["sim.orbit"], simulator=[SMALL, FAILING, {**SMALL, "seed": 1}]),
+                      map=counting_map(calls))
+    assert len(calls) == 3
+    assert result.status["sim"][0].tolist() == ["ran", "failed", "ran"]
+    assert result.errors["sim"][0, 1].startswith("ValueError: ") and result.errors["sim"][0, 0] is None
+    assert result.data["sim.orbit"][0, 1] is None and result.data["sim.orbit"][0, 2].shape[1] == 7
+
+
+def test_one_models_entries_run_in_a_local_pool():
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+
+    req = request(["sim.particles"], simulator=[SMALL, {**SMALL, "seed": 1}, {**SMALL, "lnl": 0.01}])
+    solo = simr.run(MODELS[:1], req)
+    with ProcessPoolExecutor(max_workers=2, mp_context=multiprocessing.get_context("spawn")) as pool:
+        pooled = simr.run(MODELS[:1], req, map=pool.map)
+    for s in range(3):
+        np.testing.assert_array_equal(pooled.data["sim.particles"][0, s], solo.data["sim.particles"][0, s])
+    assert pooled.status["sim"].tolist() == solo.status["sim"].tolist() == [["ran", "ran", "ran"]]
+
+
+def test_a_broken_pool_names_the_unfinished_simulations(tmp_path, caplog):
+    from concurrent.futures.process import BrokenProcessPool
+
+    def dying_map(function, tasks):
+        tasks = iter(tasks)
+        yield function(next(tasks))
+        raise BrokenProcessPool("a worker died")
+
+    with pytest.raises(simr.SimrRunError, match="3 simulations unfinished"):
+        simr.run(MODELS, request(["sim.orbit"], simulator=TWO_ENTRIES), output=tmp_path, map=dying_map)
+    assert "3 of 4 simulations unfinished: ['000000 sim_01', '000001 sim_00', '000001 sim_01']" in caplog.text
+    assert simr.load_catalog(tmp_path)["runs"][0]["status"]["sim"] == [["ran", None], [None, None]]
 
 
 def test_another_map_gives_the_same_results():

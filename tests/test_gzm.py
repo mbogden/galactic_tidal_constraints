@@ -5,6 +5,8 @@ import json
 
 import pytest
 
+np = pytest.importorskip("numpy")
+
 from galactic_tidal_constraints import gzm
 
 MODEL = "\t" + ",".join(["1.0"] * 34)
@@ -322,3 +324,59 @@ def test_select_wont_overwrite_without_force(tmp_path):
     gzm.select([T], tmp_path)
     assert "FileExistsError" in gzm.select([T], tmp_path)[T]["error"]
     assert "chosen" in gzm.select([T], tmp_path, force=True)[T]
+
+
+# --- pass_analytics ----------------------------------------------------------------------------------
+
+# A bound pair with a pass near t = -2.9 (the simulator tests' model), and a pair still on its first approach
+WITH_PASS = "-9.93853,-4.5805,15.43348,-1.54025,-2.97899,4.69234,34.41671,29.49607,2.97913,4.2501,301.0,35.5,310.80745,321.98757"
+NO_PASS = "6.0,0.0,0.0,-1.0,0.0,0.0,0.01,0.01,0.5,0.5,0.0,0.0,0.0,0.0"
+
+
+def analytics_source(tmp_path):
+    lines = [f"low_0001,0.2,1,5\t{WITH_PASS}", f"best_0002,0.9,9,10\t{WITH_PASS}",
+             f"mid_0003,0.5,5,10\t{NO_PASS}", f"unscored_0004\t{WITH_PASS}"]
+    (tmp_path / "hst_Arp_273.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (tmp_path / "hst_Arp_148.txt").write_text(f"only_0001,0.7,7,10\t{WITH_PASS}\n", encoding="utf-8")
+    return tmp_path
+
+
+def test_pass_analytics_gives_two_rows_per_model_best_first(tmp_path):
+    pytest.importorskip("jspam")
+    from galactic_tidal_constraints import encounter_analysis as ea
+    source = analytics_source(tmp_path)
+    rows, skipped = gzm.pass_analytics(source, ["hst_Arp_273"], top=1)
+    assert skipped == [] and [(row["zoo_id"], row["rank"], row["disk"]) for row in rows] == [("best_0002", 1, 1), ("best_0002", 1, 2)]
+    first = rows[0]
+    assert first["target"] == "hst_Arp_273" and first["score"] == 0.9
+    for name in (*ea.MOCA_NAMES, "radial_speed", *ea.ORBIT_PREDICTORS, *ea.DISK_PREDICTORS, "gzm_time"):
+        assert isinstance(first[name], float), name
+    # The same numbers as doing it by hand
+    model = np.array(WITH_PASS.split(","), dtype=float)
+    moca, _, t_moca = ea.to_moca_model(model)
+    assert first["gzm_time"] == -t_moca and first["gzm_time"] == pytest.approx(2.914, abs=2e-3)
+    assert first["S"] == ea.predictors(moca)["disk1"]["S"] and rows[1]["S"] == ea.predictors(moca)["disk2"]["S"]
+    assert first["moca_distance"] == rows[1]["moca_distance"] and first["rout1"] == pytest.approx(2.97913)
+
+
+def test_pass_analytics_lists_models_without_a_pass(tmp_path):
+    pytest.importorskip("jspam")
+    source = analytics_source(tmp_path)
+    rows, skipped = gzm.pass_analytics(source, top=None)  # every target with a file, every scored model
+    assert [row["target"] for row in rows[::2]] == ["hst_Arp_148", "hst_Arp_273", "hst_Arp_273"]  # TARGETS' order
+    assert [(row["zoo_id"], row["rank"]) for row in rows[2::2]] == [("best_0002", 1), ("low_0001", 3)]
+    assert [(s["zoo_id"], s["rank"]) for s in skipped] == [("mid_0003", 2)] and "no moca" in skipped[0]["reason"]
+    assert len(gzm.pass_analytics(source, ["hst_Arp_273"], top=2)[0]) == 2  # the top 2: one has no pass
+
+
+def test_pass_analytics_follows_the_config_and_refuses_bad_requests(tmp_path):
+    pytest.importorskip("jspam")
+    from galactic_tidal_constraints.simr.simulation import SimulatorConfig
+    source = analytics_source(tmp_path)
+    plain = gzm.pass_analytics(source, ["hst_Arp_148"])[0][0]
+    falls = gzm.pass_analytics(source, ["hst_Arp_148"], config=SimulatorConfig(far_force="inverse_square"))[0][0]
+    assert plain["moca_distance"] != falls["moca_distance"]  # this pair goes past r = 10, where the two differ
+    with pytest.raises(ValueError, match="at least 1"):
+        gzm.pass_analytics(source, top=0)
+    with pytest.raises(ValueError, match="no model file"):
+        gzm.pass_analytics(source, ["hst_Arp_244"])

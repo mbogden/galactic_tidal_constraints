@@ -145,8 +145,38 @@ it, skip the `#` lines (`pandas.read_csv(..., comment="#")`) and check the hash 
 | `write_selection(models, folder, config, source, force)` | Writes a run folder's three files |
 | `read_selection(folder, table="selection.csv")` | A table's rows (`scores.csv` in a target's folder), after checking `models.txt` |
 | `select(targets, data, bin_width, per_bin, seed, particles, force)` | A run folder per target; `{target: {"folder", "chosen", "scored", "per_bin"}}` or `{"error": …}` |
+| `pass_analytics(source, targets=None, top=1, config=None)` | `(rows, skipped)`: the pass each target's best models describe, one row per disk. See below |
+
+## The pass a model describes: `pass_analytics`
+Each target's best models, measured by analytics alone: every model's moca model and its tidal
+predictors ([encounter_analysis.md](encounter_analysis.md)). No particles are run; a model takes a
+fraction of a second.
+
+```python
+from galactic_tidal_constraints.simr.simulation import SimulatorConfig
+
+config = SimulatorConfig(far_force="inverse_square")
+rows, skipped = gzm.pass_analytics(data / "source", top=5, config=config)             # every target
+rows, skipped = gzm.pass_analytics(data / "source", ["hst_Arp_273"], top=None)        # one, all its scored models
+rows[0]   # {"target": "hst_Arp_273", "zoo_id": ..., "score": 0.95, "rank": 1, "disk": 1, "gzm_time": 2.9,
+          #  "moca_distance": ..., "moca_speed": ..., ..., "orbit_shape": ..., "P": ..., "S": ..., "alpha": ...}
+```
+
+- **`rows`:** one dict per disk, two per model, ordered by target, rank (1 is the best score) and disk.
+  Each holds the model's labels, `gzm_time` (from the moca to the moment the model describes), the moca
+  model's ten numbers, the orbit's predictors (the same on both rows) and that disk's predictors.
+- **`skipped`:** the models with no pass between t = 0 and t = -30, or whose predictors can't be
+  measured, each with its `reason`. They are listed, never dropped silently.
+- **The settings matter.** The pass a model describes depends on the `config` its orbit is traced
+  with, so keep the config beside the rows. `None` is the simulator's defaults.
+- It imports the simulator only when called, so the rest of `gzm` still works without it.
 
 ## Known issues
+- **Some targets' best models sit right at the moca, not explained yet.** In 9 of the 62 targets, a median
+  of 71% of the disks of the best-scoring tenth of models are seen less than 0.1 turns after the moca
+  (`pass_analytics`, `turns_since_moca`), when tidal features have hardly had time to grow. Their features
+  may come from an earlier pass, a filter on time may be wrong for them, or the scores may reflect
+  something else. Don't assume a target's good models are all well past their pass.
 - **Duplicate models:** 1,813 of the 58,602 scored models have the same 14 values as another model of the
   same target, under a different Zoo ID and score (they likely differ only in values `simr` doesn't use).
   `simr` treats them as one model, one id and one folder, so a result can't be traced to its Zoo model by

@@ -201,7 +201,7 @@ It gives 13.80 Gyr today. A track's time axis is the difference of two such ages
 ## The frame SPAM needs
 SPAM puts the primary at the origin and at rest ([spam_physics.md](spam_physics.md#what-spam-is)), and
 any rotation of the whole system is allowed: the physics doesn't change. This project fixes the
-rotation by the orbit itself (`tng.orbit_rotation`), at the target snapshot:
+rotation by the orbit itself (`tng.orbit_frame_rotation`), at the target snapshot:
 
 - **x** points from the primary's nucleus to the secondary's.
 - **z** is along the orbit's angular momentum, relative position × relative velocity, so the pair

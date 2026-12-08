@@ -21,7 +21,7 @@ REPO = Path(__file__).resolve().parents[1]
 
 def test_the_first_methods_are_registered():
     assert set(metrics.METHODS) == {"closest_approach", "absolute_difference", "correlation", "orbit_time_error",
-                                    "orbit_position_error", "pca_shape", "pca_difference"}
+                                    "orbit_position_error", "pca_shape", "pca_difference", "pass_predictors", "through_disk"}
     assert metrics.METHODS["closest_approach"].kind == "descriptive"
     assert metrics.METHODS["absolute_difference"].kind == "scalar"
 
@@ -52,6 +52,7 @@ def test_table_is_json_ready_and_matches_the_declarations():
         "kind": "descriptive",
         "inputs": ["orbit"],
         "weights": False,
+        "needs_config": False,
         "settings": {},
         "best": None,
         "range": None,
@@ -61,6 +62,7 @@ def test_table_is_json_ready_and_matches_the_declarations():
         "kind": "scalar",
         "inputs": ["image", "image"],
         "weights": True,
+        "needs_config": False,
         "settings": {},
         "best": "low",
         "range": [0.0, 1.0],

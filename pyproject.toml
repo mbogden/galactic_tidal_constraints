@@ -9,7 +9,7 @@ description = "Galaxy collision simulation, scoring and optimization around SPAM
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "jspam @ git+https://github.com/mbogden/JSPAM.git@4c99688680d7be53e29493db25e1a706925630dd",
+    "jspam @ git+https://github.com/mbogden/JSPAM.git@3856a788c7a7f9de710fa672be7ada20412ef7b6",
     "numpy",
 ]
 

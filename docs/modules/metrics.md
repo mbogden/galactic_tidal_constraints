@@ -45,11 +45,12 @@ a descriptive method the reverse), and recorded in `metrics.METHODS` as a `Metri
 | `function` | The method itself: `function(*inputs, **settings)` |
 | `setup` | An optional one-time step (e.g. load a network), run the first time the method is used in a process; `None` for plain methods |
 | `weights` | `True` if the method can take weights as one more input, which must match its first input; `False` (the default) if it takes none |
+| `needs_config` | `True` if the method's value depends on the simulator's settings: it is also given the simulation's `SimulatorConfig`, as a `config` keyword argument. `False` (the default) if not |
 
 `metrics.table()` returns the same information as plain, JSON-ready data, for `simr`'s early checks
 and for higher-level programs.
 
-`metrics.compute(method, inputs, select=None, params=None)` runs one method on its input arrays and
+`metrics.compute(method, inputs, select=None, params=None, config=None)` runs one method on its input arrays and
 checks both sides against the declaration. Each input must fit its kind's shape
 (`metrics.INPUT_SHAPES`; the table under Input kinds; the check itself is `metrics.check_input`), so a wrong array fails cleanly before the
 method runs, wherever it came from. The value: a scalar must be one finite float; a descriptive dict must
@@ -75,6 +76,7 @@ source (a `simr` item, or an external array given to `simr.run`; see Externals i
 | `particles` | `(n, 6)` float32: x, y, z, vx, vy, vz | `sim.particles`, `sim.unperturbed` |
 | `image` | `(height, width)` float32 in [0, 1] | `img.*` |
 | `weights` | `(n,)` float32: one value per row of the array it weighs | none yet; made by the Derived stage ([derived.md](derived.md)) or given as an external |
+| `model` | `(14,)`: the simulation's 14 inputs | `sim.model`. It comes from the request, so asking for it simulates nothing |
 
 ## Weights
 A method that can use weights says so (`weights=True` in its declaration) and has a `weights=None`
@@ -106,8 +108,22 @@ This table is guarded by a test (`tests/test_metrics.py`) against `metrics.table
 | `orbit_time_error` | scalar | orbit (target), orbit (model); optional weights | one float | low | [0, ∞) | — |
 | `orbit_position_error` | scalar | orbit (target), orbit (model); optional weights | one float | low | [0, ∞) | — |
 | `pca_shape` | descriptive | particles | `axes` (3,), `vectors` (3, 3), `center` (3,), `b_a` (), `c_a` () | — | — | `columns="position"`, `center="mean"`, `trim_quantile=None` |
+| `pass_predictors` | descriptive | model; needs the config | `moca_distance`, `moca_speed`, `mass_ratio`, `orbit_shape`, `sweep_time`, `parabolic_speed`, `time_since_moca`, `view_orbit`, `disk1_tilt`, `disk1_turn`, `disk1_P`, `disk1_S`, `disk1_alpha`, `disk1_signed_alpha`, `disk1_impulse`, `disk1_impulse_over_rotation`, `disk1_binding_depth`, `disk1_reach`, `disk1_rotation_speed`, `disk1_turning_rate`, `disk1_escape_speed`, `disk1_mass_inside`, `disk1_felt_mass`, `disk1_speed_match`, `disk1_in_plane_share`, `disk1_turns`, `disk1_view`, `disk2_tilt`, `disk2_turn`, `disk2_P`, `disk2_S`, `disk2_alpha`, `disk2_signed_alpha`, `disk2_impulse`, `disk2_impulse_over_rotation`, `disk2_binding_depth`, `disk2_reach`, `disk2_rotation_speed`, `disk2_turning_rate`, `disk2_escape_speed`, `disk2_mass_inside`, `disk2_felt_mass`, `disk2_speed_match`, `disk2_in_plane_share`, `disk2_turns`, `disk2_view`, all () | — | — | — |
+| `through_disk` | descriptive | model; needs the config | `disk1_crossing`, `disk1_crosses`, `disk1_through`, `disk1_height`, `disk1_strength_at_pass`, `disk2_crossing`, `disk2_crosses`, `disk2_through`, `disk2_height`, `disk2_strength_at_pass`, all () | — | — | — |
 | `pca_difference` | scalar | particles, particles | one float | low | [0, ∞) | as `pca_shape`, plus `descriptor="ratios"`, `distance="l2"`, `orientation_weight=0.0` |
 
+- **`pass_predictors`**: every tidal predictor of the model's most recent pass, from its 14 inputs and
+  the simulator's settings, read `"inputs": ["sim.model"]`. It runs the orbit of the two centers and no
+  particles. The math is [`encounter_analysis`](encounter_analysis.md#the-tidal-predictors)'s, so that
+  page says what each number means and which [paper](encounter_analysis.md#sources) it comes from; `disk1_` and `disk2_` hold each disk's, in one entry because both
+  come from one orbit. `select` picks any one for a composite. A model with no pass to measure (a pair
+  on its first approach) is a failed cell, with the reason as its error; about 13% of the Galaxy Zoo:
+  Mergers models with a score are like that. So is a model exactly at its moca, since the search looks
+  back from the model's moment: pass the observed model, not `to_moca_model`'s.
+- **`through_disk`**: whether the companion comes through each disk in the pass, or only near it, read
+  `"inputs": ["sim.model"]`. It's apart from `pass_predictors` because it runs the orbit further, out to
+  t = 30 past the moca. A metric can't hold inf, so with no crossing `disk1_crossing` is 1e6
+  (`encounter_analysis.NO_CROSSING`) and `disk1_crosses` is 0; "below 1" stays right either way.
 - **`closest_approach`**: the point along an orbit where the two centers are closest — the smallest
   distance in whatever orbit it's given, so the entry's input decides the window (`sim.search_orbit`:
   the whole window from now back to t = −30; `sim.orbit`: the run itself, so the simulator config's

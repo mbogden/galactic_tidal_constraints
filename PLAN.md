@@ -64,6 +64,18 @@ How these fit together is described in [docs/architecture.md](docs/architecture.
 - **Galaxy Zoo: Mergers** (GZM-1, decided 2026-11-24): a `gzm` module rebuilds the project's 62 targets'
   models and human scores from its website, as a fixed test set for metrics. Data goes outside the repo.
   [docs/modules/gzm.md](docs/modules/gzm.md).
+- **Encounter analysis** (CHAR-0, decided 2026-12-03): a helper module, `encounter_analysis`, beside `simr`
+  and not in it. It looks at one encounter from any moment and in any frame (a model at another time,
+  its moment of closest approach, the orbit frame), for the characterization experiments first and
+  target work after. It imports `simr.simulation` only; `tng` imports it; of `simr`, only the Metrics stage does (next item).
+  [docs/modules/encounter_analysis.md](docs/modules/encounter_analysis.md).
+- **The tidal predictors become `simr` metrics** (CHAR-0, decided 2026-12-07), so a run records them in
+  its catalog like any other metric. The math stays in `encounter_analysis`; the metric is a thin entry
+  in the Metrics stage that calls it. So the Metrics stage imports `encounter_analysis`, kept as the
+  simplest way after weighing the alternatives (the user, 2026-12-08). Built: `pass_predictors`, which reads `sim.model` and the simulator's
+  settings (`needs_config`), and `through_disk`, apart because it runs the orbit further. A model with no
+  pass is a failed cell. No crossing is stored as a large finite value with a 0/1 beside it, since a metric
+  can't hold inf.
 - **Composite scores** (MDRN-4 step 5): `simr` returns one composite per model, a weighted mean of
   the scalar metrics, when the config has a `composite` section (the weights). The math is one
   function in the metrics module (`metrics.composite`), so applications can also compute composites
@@ -84,6 +96,18 @@ How these fit together is described in [docs/architecture.md](docs/architecture.
   `r_half2`), a `SimulatorConfig` setting for now, not a model value. `far_force` stays `"wallin"`
   until TNG targets have been run with both. How they work:
   [docs/spam_physics.md](docs/spam_physics.md#far_force-the-force-past-a-galaxys-edge).
+- **Disk particle spread (2026-12-03):** `SimulatorConfig.disk_power` (default 1, the original): the disk
+  particles' surface density falls as 1/r^`disk_power`, so a smaller value spends more of a run's particles
+  on the outer disk and the tidal features. The particles have no mass, so the physics of the centers is
+  untouched; an image's meaning changes. [docs/modules/simulation.md](docs/modules/simulation.md#simulatorconfig).
+- **Snapshots of one run (2026-12-02):** one run of a model can be looked at several times
+  (`sim.simulate_snapshots`), and `simr` hands the moments back as `sim.snapshots`,
+  `sim.snapshot_times` and `img.snapshots` (an image per moment, in the model's frame, each divided by
+  its own max; saved alone, it keeps a run's pictures without its particles). The times are absolute SPAM times, one list for the whole run, in the request's
+  own `snapshots` section (not in `SimulatorConfig`, so changing them leaves saved simulations
+  reusable); placing them relative to each model's pass is the caller's job. Snapshot items aren't
+  metric or derived inputs yet: series metrics come later, with input kinds of their own. How it works:
+  [docs/modules/simr.md](docs/modules/simr.md#snapshots-of-one-run).
 
 ## Configuration
 One config tree for everything that can change a result, plus a few runtime flags. Sections, checks
@@ -289,6 +313,7 @@ how-to guides.
 | `docs/modules/derived.md` | The Derived stage: derived or metric, the registry, each method | Exists (the methods; not yet in `simr`) |
 | `docs/modules/tng.md` | The TNG readers: the target table and a target archive, and what their stored values are | Exists |
 | `docs/modules/gzm.md` | The Galaxy Zoo: Mergers module: downloading the models, choosing sets to simulate | Exists |
+| `docs/modules/encounter_analysis.md` | The encounter helper: frames, a model at another time, the moment of closest approach | Exists |
 | `docs/modules/<module>.md` | The same for each later module | With the module or after it |
 | `docs/guides/running_spam.md` | Compile and run SPAM itself, from Python or as the Fortran program | Exists |
 | `docs/guides/running_on_babbage.md` | A how-to for setting up an experiment and launching runs on Babbage | Exists (CPU only) |

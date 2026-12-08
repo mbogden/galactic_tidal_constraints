@@ -17,6 +17,7 @@
     "far_force": "wallin",
     "r_half1": null,
     "r_half2": null,
+    "disk_power": 1.0,
     "start": "pass",
     "start_pass": 1,
     "no_pass": -5.0
@@ -30,6 +31,7 @@
     "blur_truncate": 4.0,
     "brightness": "log"
   },
+  "snapshots": null,
   "derived": [],
   "sim_metrics": [],
   "img_metrics": [],
