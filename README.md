@@ -85,6 +85,7 @@ The notebooks in [`examples/notebooks/`](examples/notebooks/) are the guided way
 `simulator_tour.ipynb` for the Simulator stage, `simr_tour.ipynb` for the workflow,
 `image_tour.ipynb` for the Image Creator (on its own, through `simr`, and saving and loading images),
 `metrics_tour.ipynb` for metrics, externals, derived arrays, the composite and what a run records,
+`encounter_tour.ipynb` for the moca frame, the pass predictors and how each encounter figure is made,
 and `tng_tour.ipynb` for reading the TNG target table and target archives (it needs the data folder).
 
 ## Docs

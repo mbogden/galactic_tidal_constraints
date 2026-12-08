@@ -298,6 +298,9 @@ Each disk has its own numbers, with the other galaxy as its companion. For a dis
   `predictors` also works with Wallin's far force.
 - **`S` for tilted disks is reported as it stands.** No paper measured it off the orbit plane.
 
+## Tour
+[`encounter_tour.ipynb`](../../examples/notebooks/encounter_tour.ipynb) rebuilds the encounter figures with this module, `simr` and `image_creator`: the moca frame, the pass diagram, the sweeps over reach, orbit, mass and tilt, the filter maps, and passes through the disk. It is trimmed to run in about 7 minutes. Each section says what to change to expand it and what that costs. The filter maps need the data folder; the rest do not.
+
 ## Sources
 The formulas and thresholds of the tidal predictors come from these papers; `THRESHOLDS` names the source
 of each value.
