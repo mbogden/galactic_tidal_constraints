@@ -6,9 +6,11 @@
 #    force past each galaxy's edge. Nothing else changes.
 # v5 is v4 rebuilt from a newer uv.lock: jspam 3856a78, which adds snapshots of one run (many moments
 #    of a single simulation) and disk_power (disk particles spread as 1/r**p). Nothing else changes.
+# v6 is v5 rebuilt from a newer uv.lock: jspam f13e917, which adds the frictions ("chandrasekhar",
+#    "overlap", "wallin_intent", strength ln_lambda) beside Wallin's. Nothing else changes.
 # Build, from the repo's root (the context is the repo, for pyproject.toml and uv.lock):
-#   docker build -f docker/Dockerfile --build-arg GTC_COMMIT=$(git rev-parse HEAD) -t gtc-base-image:v5 .
-# Check:  docker run --rm gtc-base-image:v5 bash /opt/gtc/checks/run_all.sh
+#   docker build -f docker/Dockerfile --build-arg GTC_COMMIT=$(git rev-parse HEAD) -t gtc-base-image:v6 .
+# Check:  docker run --rm gtc-base-image:v6 bash /opt/gtc/checks/run_all.sh
 FROM ubuntu:24.04
 
 # System packages. Ubuntu 24.04's OpenMPI is 4.1.6, matching Babbage (openmpi4/4.1.6).
