@@ -52,7 +52,7 @@ Everything that sets a result, apart from the model. Frozen, and checked when ma
 | `n1`, `n2` | 1000, 1000 | Particles in the primary's and secondary's disks |
 | `heat1`, `heat2` | 0, 0 | Random motion added to each disk's particle velocities |
 | `heat_mode` | `"centered"` | `"centered"`: kicks in [−heat/2, heat/2). `"wallin"`: kicks in [0, heat), so a heated disk drifts |
-| `lnl` | 0.1 | Strength of dynamical friction. Provisional (Wallin's is 0.001) |
+| `lnl` | 0.001 | Strength of SPAM's dynamical friction (Wallin's value) |
 | `r_scale`, `m_halo`, `m_bulge`, `h_bulge`, `h_disk` | 10, 5.8, 0.3333, 0.2, 1.0 | The unit galaxy both galaxies are built from (Wallin's values) |
 | `normalization` | `"total"` | `"total"`: the unit galaxy's mass is always 1. `"wallin"`: divided by a fixed 7.13333 |
 | `far_force` | `"wallin"` | The force past a galaxy's edge. `"wallin"`: from SPAM's table, so it stops falling at r = 10. `"inverse_square"`: it falls as 1/r² at every distance |
@@ -62,7 +62,7 @@ Everything that sets a result, apart from the model. Frozen, and checked when ma
 | `start_pass` | 1 | With `"pass"`: which close pass, 1 being the most recent |
 | `no_pass` | −5 | With `"pass"`, when that pass doesn't exist back to t = −30: start at this time, or `"error"` to raise a `ValueError` |
 
-The defaults differ from Wallin's only in `heat_mode`, `lnl`, `normalization` and `start`
+The defaults differ from Wallin's only in `heat_mode`, `normalization` and `start`
 ([spam_physics.md](../spam_physics.md#the-settings-we-expose-simulatorconfig) has both columns).
 
 ## Functions

@@ -54,7 +54,7 @@ so internal radius = 10 × r. `r_scale`, `h_bulge` and `h_disk` are in internal 
 - **`r_scale` doesn't resize the galaxy**: it scales the force outside it by (10 / `r_scale`)², like
   a hidden mass factor. [More](#r_scale-the-halos-core-radius-which-acts-as-a-strength)
 - **Dynamical friction only acts inside the primary's edge** (r = 2, unless `r_half1` moves it).
-  Wallin's `lnl` = 0.001 makes it nearly nothing; `sim` uses 0.1.
+  At Wallin's `lnl` = 0.001 it is about 0.1% of gravity deep inside and about 22% just inside the edge.
   [More](#lnl-dynamical-friction)
 - **The force stops falling at r = 10**, where the tables end, unless `far_force` is
   `"inverse_square"`. [More](#far_force-the-force-past-a-galaxys-edge)
@@ -170,7 +170,7 @@ it does in the code and what it means physically. `sim` passes each value throug
 in the Fortran before every run, so nothing carries over between runs.
 
 `jspam`'s defaults reproduce Wallin's program. `sim`'s defaults are ours: they differ only where a fix
-was chosen (`normalization`, `heat_mode`, `start`) or a value changed (`lnl`).
+was chosen (`normalization`, `heat_mode`, `start`).
 
 | Setting | `sim` default | Wallin's |
 |---|---|---|
@@ -178,7 +178,7 @@ was chosen (`normalization`, `heat_mode`, `start`) or a value changed (`lnl`).
 | `r_scale` | 10 | 10 |
 | `m_halo`, `m_bulge` | 5.8, 0.3333 | 5.8, 0.3333 |
 | `h_disk`, `h_bulge` | 1.0, 0.2 | 1.0, 0.2 |
-| `lnl` | 0.1 | 0.001 |
+| `lnl` | 0.001 | 0.001 |
 | `far_force` | `"wallin"` | `"wallin"` |
 | `r_half1`, `r_half2` | none: the unit galaxy's own | none |
 | `heat1`, `heat2` | 0, 0 | 0, 0 |
@@ -247,10 +247,12 @@ These shape the unit galaxy, so they change every force in the run.
   centers. It acts on the secondary's center, and its disk particles get the same deceleration, so the
   disk moves with it. The primary isn't slowed.
 - **Physics:** a massive body moving through a halo pulls a wake behind it, which drags on it, so orbits
-  shrink and galaxies eventually merge. Real values of ln Λ are around 2 to 10. Wallin's 0.001 makes
-  friction about 0.1% of gravity; over a run it changes the orbit speed by roughly 1%. `sim` uses 0.1,
-  100 times stronger: a provisional value, chosen so friction actually affects the orbit, until fits
-  to TNG targets set a better default.
+  shrink and galaxies eventually merge. Real values of ln Λ are around 2 to 10, but `lnl` isn't one:
+  SPAM's ρ is the enclosed mass divided by one table row's shell, not the local density (about 2,000
+  times the true density at r = 1), X compares v with the table's σ², not σ, and the primary's mass
+  doesn't enter. At Wallin's 0.001, `sim`'s default, the drag is about 0.1% of gravity at r = 0.25,
+  1.4% at r = 1 and 22% just inside the edge, on a parabolic pass; it scales with `lnl`. No single
+  ln Λ in the standard formula matches it at every distance (from about 0.002 to 49).
 - **Quirk:** the density table is 0 past r = 2, so friction only acts while the secondary is inside
   r = 2. For wide encounters `lnl` has no effect at all.
 

@@ -62,10 +62,11 @@ class SimulatorConfig:
             "wallin" (the original) adds a value in [0, heat): the same spread, but always positive, so a
             heated disk also drifts toward +x, +y, +z.
         lnl, r_scale, m_halo, m_bulge, h_bulge, h_disk: the unit galaxy both galaxies are built from,
-            scaled by their masses in the parameters. Defaults are Wallin's, except lnl.
-            lnl: strength of dynamical friction (Coulomb logarithm). 0.1 by default; Wallin's 0.001 makes
-                friction almost nothing. It only acts while the centers are within the primary's edge
-                (r = 2, unless r_half1 changes it).
+            scaled by their masses in the parameters. Defaults are Wallin's.
+            lnl: strength of SPAM's dynamical friction, 0.001 by default (Wallin's). Called a Coulomb
+                logarithm, but not one: the drag is about 0.1% of gravity deep inside the primary and rises
+                to about 22% just inside its edge, where it stops (r = 2, unless r_half1 changes it). See
+                docs/spam_physics.md.
             r_scale: the halo's core radius. Not a size: the galaxy still ends at r = 2. In effect a
                 strength, since the force outside the galaxy is (10 / r_scale)**2 times the mass's.
             m_halo, m_bulge: halo and bulge masses. h_bulge: bulge scale length.
@@ -104,7 +105,7 @@ class SimulatorConfig:
     heat1: float = 0.0
     heat2: float = 0.0
     heat_mode: str = "centered"
-    lnl: float = 0.1
+    lnl: float = 0.001
     r_scale: float = 10.0
     m_halo: float = 5.8
     m_bulge: float = 0.3333

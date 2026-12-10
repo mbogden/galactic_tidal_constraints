@@ -187,7 +187,7 @@ def test_config_defaults():
     config = SimulatorConfig()
     assert asdict(config) == {
         "seed": 0, "n1": 1000, "n2": 1000, "heat1": 0.0, "heat2": 0.0, "heat_mode": "centered",
-        "lnl": 0.1, "r_scale": 10.0, "m_halo": 5.8, "m_bulge": 0.3333, "h_bulge": 0.2, "h_disk": 1.0,
+        "lnl": 0.001, "r_scale": 10.0, "m_halo": 5.8, "m_bulge": 0.3333, "h_bulge": 0.2, "h_disk": 1.0,
         "normalization": "total", "far_force": "wallin", "r_half1": None, "r_half2": None,
         "disk_power": 1.0, "start": "pass", "start_pass": 1, "no_pass": -5.0,
     }  # fmt: skip

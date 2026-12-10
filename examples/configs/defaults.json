@@ -7,7 +7,7 @@
     "heat1": 0.0,
     "heat2": 0.0,
     "heat_mode": "centered",
-    "lnl": 0.1,
+    "lnl": 0.001,
     "r_scale": 10.0,
     "m_halo": 5.8,
     "m_bulge": 0.3333,

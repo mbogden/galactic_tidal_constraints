@@ -611,7 +611,7 @@ def test_each_simulation_is_one_task_when_nothing_is_saved_in_a_models_folder(tm
     simr.run(MODELS, request(["sim.orbit"], simulator=TWO_ENTRIES), map=counting_map(calls))
     assert [(task.row, task.numbers) for task in calls] == [(0, [0]), (0, [1]), (1, [0]), (1, [1])]
     assert all(len(task.configs) == 1 for task in calls)
-    assert [task.configs[0].lnl for task in calls] == [0.1, 0.01, 0.1, 0.01]
+    assert [task.configs[0].lnl for task in calls] == [0.001, 0.01, 0.001, 0.01]
     calls.clear()  # an output folder alone (a catalog, nothing saved in the models' folders) doesn't change that
     simr.run(MODELS, request(["sim.orbit"], simulator=TWO_ENTRIES), output=tmp_path, map=counting_map(calls))
     assert len(calls) == 4
