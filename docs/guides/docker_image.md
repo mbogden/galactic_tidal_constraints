@@ -9,13 +9,13 @@ The image holds the tools and every library `uv.lock` pins (`jspam` included), b
 it is read from your checkout, so a code change never needs a new image. The image's `python` runs
 it with `PYTHONPATH=src`, with no install step:
 ```bash
-docker run --rm -v "$PWD:/src:ro" ogdenm12/gtc-base-image:v5 bash -lc   "cp -r /src /work && cd /work && PYTHONPATH=src python -m pytest"
+docker run --rm -v "$PWD:/src:ro" ogdenm12/gtc-base-image:v6 bash -lc   "cp -r /src /work && cd /work && PYTHONPATH=src python -m pytest"
 ```
 `uv sync` inside the image still works, and builds a separate environment from the checkout's own
 `uv.lock`. Use it when your `uv.lock` has moved past the image's (below).
 
 ## What's in it
-`v5`, the current tag. CPU only.
+`v6`, the current tag. CPU only.
 
 | | |
 |---|---|
@@ -51,7 +51,7 @@ Docker volume:
 ```bash
 docker run --rm -it -v "$PWD:/work" -w /work \
   -v gtc-venv:/venv -e UV_PROJECT_ENVIRONMENT=/venv -e VIRTUAL_ENV=/venv \
-  ogdenm12/gtc-base-image:v5 bash
+  ogdenm12/gtc-base-image:v6 bash
 ```
 Then, inside:
 ```bash
@@ -75,7 +75,7 @@ Start JupyterLab in the same setup, publishing its port to your machine only:
 ```bash
 docker run --rm -it -p 127.0.0.1:8888:8888 -v "$PWD:/work" -w /work \
   -v gtc-venv:/venv -e UV_PROJECT_ENVIRONMENT=/venv -e VIRTUAL_ENV=/venv \
-  ogdenm12/gtc-base-image:v5 bash -lc \
+  ogdenm12/gtc-base-image:v6 bash -lc \
   "uv sync --group notebook && uv run jupyter lab --ip 0.0.0.0 --no-browser --allow-root"
 ```
 Open the `http://127.0.0.1:8888/lab?token=...` address it prints. `--ip 0.0.0.0` lets Docker reach
@@ -87,7 +87,7 @@ Mount a data folder too, and give `simr` an output inside it:
 ```bash
 docker run --rm -v "$PWD:/work" -w /work -v ../data:/data \
   -v gtc-venv:/venv -e UV_PROJECT_ENVIRONMENT=/venv -e VIRTUAL_ENV=/venv \
-  ogdenm12/gtc-base-image:v5 bash -lc \
+  ogdenm12/gtc-base-image:v6 bash -lc \
   "uv sync && uv run python -m galactic_tidal_constraints.simr --models /data/my-exp/models.txt --output /data/my-exp/runs"
 ```
 Use an absolute path for the data folder if your Docker doesn't accept relative ones.
@@ -103,14 +103,14 @@ Apptainer runs as your own user, so clusters don't need it.
 ## Run it with Apptainer (clusters)
 Pull the image into a `.sif` file, named `<image>-<tag>.sif`:
 ```bash
-apptainer pull gtc-base-image-v5.sif docker://ogdenm12/gtc-base-image:v5
+apptainer pull gtc-base-image-v6.sif docker://ogdenm12/gtc-base-image:v6
 ```
 Then build the repo's environment inside it and run through the job scripts: Babbage's steps,
 modules and pitfalls are in [running_on_babbage.md](running_on_babbage.md).
 
 ## Check an image
 ```bash
-docker run --rm ogdenm12/gtc-base-image:v5 bash /opt/gtc/checks/run_all.sh
+docker run --rm ogdenm12/gtc-base-image:v6 bash /opt/gtc/checks/run_all.sh
 ```
 It builds a small Fortran extension with f2py (standing in for `jspam`'s build) and runs an MPI
 exchange on 2 ranks; it ends with `ALL PASS`. On Babbage, `docker/checks/babbage.slurm` runs the
@@ -121,7 +121,7 @@ A tag names one exact image: **never overwrite a tag that's been pushed**, so ev
 image it used.
 
 Since `v3` the image builds in `uv.lock`'s libraries, so a run's image records exactly what it used.
-Two kinds of change get the next tag (`v5`, …): a change to the Dockerfile (a system package, uv,
+Two kinds of change get the next tag (`v7`, …): a change to the Dockerfile (a system package, uv,
 Python, OpenMPI, the base OS), and a change to `uv.lock` (a new dependency, a new `jspam` commit).
 This package's own code isn't in the image, so changing it needs no new tag. A later tag may build
 the package in as well, for example for a paper's runs.
@@ -137,14 +137,14 @@ cluster's (4.1.6 on Babbage), and CUDA 12.x at most if a GPU image is ever made.
 2. **Build** from the repo's root, with the changes committed (the image records the commit, and the
    build reads `pyproject.toml` and `uv.lock`; `.dockerignore` keeps everything else out):
    ```bash
-   docker build -f docker/Dockerfile --build-arg GTC_COMMIT=$(git rev-parse HEAD) -t gtc-base-image:v5 .
+   docker build -f docker/Dockerfile --build-arg GTC_COMMIT=$(git rev-parse HEAD) -t gtc-base-image:v6 .
    ```
 3. **Check** it: the image checks above (`ALL PASS`), then the repo's tests in it (the command at
    the top of this page, with the new tag).
 4. **Push** to Docker Hub (`docker login` once first):
    ```bash
-   docker tag gtc-base-image:v5 ogdenm12/gtc-base-image:v5
-   docker push ogdenm12/gtc-base-image:v5
+   docker tag gtc-base-image:v6 ogdenm12/gtc-base-image:v6
+   docker push ogdenm12/gtc-base-image:v6
    ```
 5. **On each cluster:** pull the new `.sif` and run `babbage.slurm` against it.
 6. **Point the repo at the new tag**: the README, the guides, the job scripts' default `SIF` and
