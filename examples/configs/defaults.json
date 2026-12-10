@@ -8,6 +8,8 @@
     "heat2": 0.0,
     "heat_mode": "centered",
     "lnl": 0.001,
+    "friction": "wallin",
+    "ln_lambda": 1.0,
     "r_scale": 10.0,
     "m_halo": 5.8,
     "m_bulge": 0.3333,

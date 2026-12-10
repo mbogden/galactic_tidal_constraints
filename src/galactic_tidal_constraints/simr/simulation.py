@@ -41,6 +41,7 @@ LEAD_FACTOR = 10.0
 
 # SPAM's step, in its time units.
 TIME_STEP = jspam.STEP
+_DEFAULT_LNL = 0.001  # SimulatorConfig's lnl, which every friction but "wallin" requires to be left alone
 
 # The latest moment `simulate_snapshots` can be asked for, in SPAM time: as far past now as the start-time
 # search looks back.
@@ -67,10 +68,21 @@ class SimulatorConfig:
                 logarithm, but not one: the drag is about 0.1% of gravity deep inside the primary and rises
                 to about 22% just inside its edge, where it stops (r = 2, unless r_half1 changes it). See
                 docs/spam_physics.md.
+            Used only with friction="wallin" (must stay 0.001 with the others).
             r_scale: the halo's core radius. Not a size: the galaxy still ends at r = 2. In effect a
                 strength, since the force outside the galaxy is (10 / r_scale)**2 times the mass's.
             m_halo, m_bulge: halo and bulge masses. h_bulge: bulge scale length.
             h_disk: disk scale length, which also sets the disk's mass.
+        friction: dynamical friction's form. "wallin" (the default, the original) is SPAM's, with strength
+            `lnl`. "chandrasekhar" is the standard formula (local density, Jeans dispersion, ln_lambda) on
+            both galaxies, each slowed by the other's halo, each term ending at that halo's edge.
+            "overlap" is the same with each density averaged over the other galaxy's body: largest at
+            zero separation, gone once the galaxies no longer overlap. "wallin_intent" is Wallin's
+            formula with his table mistakes fixed ("chandrasekhar"'s secondary term alone). See
+            docs/spam_physics.md.
+        ln_lambda: the Coulomb logarithm for every friction but "wallin", 1 by default (calibrated
+            equal-mass values are about 1; to be set against TNG); 0 turns friction off. Must stay 1 with
+            "wallin", which doesn't use it.
         normalization: "total" (the default) divides the galaxy by its actual total mass, so it's always 1
             and the six values only change how the mass is distributed. "wallin" (the original) divides by
             a fixed 7.13333, so changing a mass changes the galaxy's total (and the defaults give 0.9955).
@@ -106,6 +118,8 @@ class SimulatorConfig:
     heat2: float = 0.0
     heat_mode: str = "centered"
     lnl: float = 0.001
+    friction: str = "wallin"
+    ln_lambda: float = jspam.LN_LAMBDA
     r_scale: float = 10.0
     m_halo: float = 5.8
     m_bulge: float = 0.3333
@@ -135,6 +149,16 @@ class SimulatorConfig:
             raise ValueError(f"heat_mode must be one of {list(jspam.HEAT_MODES)}: {self.heat_mode!r}")
         if self.lnl < 0:
             raise ValueError(f"lnl can't be negative: {self.lnl!r}")
+        if self.friction not in jspam.FRICTIONS:
+            raise ValueError(f"friction must be one of {list(jspam.FRICTIONS)}: {self.friction!r}")
+        if isinstance(self.ln_lambda, bool) or not isinstance(self.ln_lambda, (int, float, np.integer, np.floating)) \
+                or not np.isfinite(self.ln_lambda) or self.ln_lambda < 0:
+            raise ValueError(f"ln_lambda must be a finite number of at least 0: {self.ln_lambda!r}")
+        # A mode's unused strength must stay at its default, so a sweep of it can't silently do nothing
+        if self.friction == "wallin" and self.ln_lambda != jspam.LN_LAMBDA:
+            raise ValueError(f'ln_lambda is only used with frictions other than "wallin": {self.ln_lambda!r}')
+        if self.friction != "wallin" and self.lnl != _DEFAULT_LNL:
+            raise ValueError(f'lnl is only used with friction="wallin" (use ln_lambda): {self.lnl!r}')
         for name in ("r_scale", "m_halo", "m_bulge", "h_bulge", "h_disk"):
             if getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be positive: {getattr(self, name)!r}")
@@ -441,6 +465,8 @@ def _orbit_args(config: SimulatorConfig) -> dict:
         "far_force": config.far_force,
         "r_half1": config.r_half1,
         "r_half2": config.r_half2,
+        "friction": config.friction,
+        "ln_lambda": config.ln_lambda,
     }
 
 
@@ -451,6 +477,8 @@ def mass_profile(config: SimulatorConfig = SimulatorConfig()) -> dict[str, np.nd
         Arrays of shape (10000,): "radius" (SPAM distance units), the enclosed mass of "halo", "disk",
         "bulge" and "total" for a galaxy of mass 1 in the parameters, and "force", the acceleration
         a particle feels at that radius. Multiply masses and force by mass1 or mass2 for a real galaxy.
+        "rho" and "sigma2": the local density and Jeans dispersion squared that friction="chandrasekhar"
+        (and "overlap", "wallin_intent") reads, also for mass 1 (multiply both by the galaxy's mass); each row's value is at radius + 0.001.
     """
     return jspam.mass_profile(_mass_model(config), config.normalization)
 

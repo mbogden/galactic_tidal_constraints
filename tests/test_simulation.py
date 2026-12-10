@@ -187,7 +187,7 @@ def test_config_defaults():
     config = SimulatorConfig()
     assert asdict(config) == {
         "seed": 0, "n1": 1000, "n2": 1000, "heat1": 0.0, "heat2": 0.0, "heat_mode": "centered",
-        "lnl": 0.001, "r_scale": 10.0, "m_halo": 5.8, "m_bulge": 0.3333, "h_bulge": 0.2, "h_disk": 1.0,
+        "lnl": 0.001, "friction": "wallin", "ln_lambda": 1.0, "r_scale": 10.0, "m_halo": 5.8, "m_bulge": 0.3333, "h_bulge": 0.2, "h_disk": 1.0,
         "normalization": "total", "far_force": "wallin", "r_half1": None, "r_half2": None,
         "disk_power": 1.0, "start": "pass", "start_pass": 1, "no_pass": -5.0,
     }  # fmt: skip
@@ -250,7 +250,7 @@ CLOSE_PARAMS = np.array(
 
 def test_mass_profile_shape_and_total_normalization():
     profile = sim.mass_profile()
-    assert set(profile) == {"radius", "halo", "disk", "bulge", "total", "force"}
+    assert set(profile) == {"radius", "halo", "disk", "bulge", "total", "force", "rho", "sigma2"}
     assert all(values.shape == (10000,) for values in profile.values())
     np.testing.assert_allclose(profile["total"][-1], 1.0, rtol=1e-12)  # "total" is the default
 

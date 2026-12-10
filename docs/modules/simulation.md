@@ -52,7 +52,9 @@ Everything that sets a result, apart from the model. Frozen, and checked when ma
 | `n1`, `n2` | 1000, 1000 | Particles in the primary's and secondary's disks |
 | `heat1`, `heat2` | 0, 0 | Random motion added to each disk's particle velocities |
 | `heat_mode` | `"centered"` | `"centered"`: kicks in [−heat/2, heat/2). `"wallin"`: kicks in [0, heat), so a heated disk drifts |
-| `lnl` | 0.001 | Strength of SPAM's dynamical friction (Wallin's value) |
+| `lnl` | 0.001 | Strength of SPAM's dynamical friction (Wallin's value). Only with `friction="wallin"` |
+| `friction` | `"wallin"` | Dynamical friction's form. `"wallin"`: SPAM's. `"chandrasekhar"`: the standard formula on both galaxies. `"overlap"`: the same with each density averaged over the other galaxy's body. `"wallin_intent"`: Wallin's formula with his mistakes fixed ([spam_physics.md](../spam_physics.md#friction-wallins-chandrasekhars-or-the-overlap)) |
+| `ln_lambda` | 1.0 | The Coulomb logarithm for every friction but `"wallin"`; 0 is no friction. To be set against TNG |
 | `r_scale`, `m_halo`, `m_bulge`, `h_bulge`, `h_disk` | 10, 5.8, 0.3333, 0.2, 1.0 | The unit galaxy both galaxies are built from (Wallin's values) |
 | `normalization` | `"total"` | `"total"`: the unit galaxy's mass is always 1. `"wallin"`: divided by a fixed 7.13333 |
 | `far_force` | `"wallin"` | The force past a galaxy's edge. `"wallin"`: from SPAM's table, so it stops falling at r = 10. `"inverse_square"`: it falls as 1/r² at every distance |

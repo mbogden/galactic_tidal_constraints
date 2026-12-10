@@ -1777,6 +1777,11 @@ def _open_record(folder: Path, params: np.ndarray) -> dict:
     return record
 
 
+# SimulatorConfig fields added after runs were already saved, with the value that gives what those runs
+# did, so their simulations still count as the same config when a run is resumed
+_ADDED_CONFIG_FIELDS = {"friction": "wallin", "ln_lambda": 1.0}  # ln_lambda: the default, unused by "wallin"
+
+
 def _saved_data(folder, record, name, config, snapshot_times=None) -> tuple[dict | None, bool, bool]:
     """What this simulation already has saved, whether model.json lists it at all, and whether its
     snapshots can be used and added to.
@@ -1789,7 +1794,7 @@ def _saved_data(folder, record, name, config, snapshot_times=None) -> tuple[dict
     entry = record["simulations"].get(name)
     if entry is None:
         return {}, True, True
-    if entry["config"] != _json_ready(asdict(config)):
+    if {**_ADDED_CONFIG_FIELDS, **entry["config"]} != _json_ready(asdict(config)):
         logger.warning("%s/%s was saved with a different config; not used or changed", folder.name, name)
         return None, False, False
     files = entry["files"]

@@ -220,6 +220,11 @@ One Docker image, run with Apptainer on the cluster.
   on the fork at a pinned commit. Fortran only for now; JSPAM's other language versions are not used.
 - **Build:** `meson-python`, with `f2py` generating the Python interface. The package is named
   `jspam`. Work happens on `simr-branch`; the fork's `master` stays as the original code.
+- **Dynamical friction (decided 2026-12-10, CHAR-1):** a setting, `friction`: Wallin's, unchanged and
+  the default; Chandrasekhar's standard formula on both galaxies; the same with each density averaged
+  over the other galaxy (`"overlap"`); or Wallin's formula with his mistakes fixed (`"wallin_intent"`).
+  All but Wallin's use `ln_lambda`, default 1. See
+  [spam_physics.md](docs/spam_physics.md#friction-wallins-chandrasekhars-or-the-overlap).
 
 ## TNG targets
 How it works: [docs/modules/tng.md](docs/modules/tng.md). What the TNG values mean, with sources:

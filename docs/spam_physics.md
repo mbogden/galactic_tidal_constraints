@@ -13,8 +13,10 @@ output is the same bit for bit.
 `run_snapshots` (one run returned at several moments) was added in
 [`b64f734`](https://github.com/mbogden/JSPAM/tree/b64f73444ebe5f0b78c526c6c1f05a7cd17b6b01) (2026-12-02); it changes no existing run.
 `disk_power` (the disk particles' surface density as 1/r^`disk_power`) was added in
-[`3856a78`](https://github.com/mbogden/JSPAM/tree/3856a788c7a7f9de710fa672be7ada20412ef7b6) (2026-12-03),
-the commit `pyproject.toml` pins; at its default, 1, every run is the same bit for bit.
+[`3856a78`](https://github.com/mbogden/JSPAM/tree/3856a788c7a7f9de710fa672be7ada20412ef7b6) (2026-12-03);
+at its default, 1, every run is the same bit for bit. The frictions (`friction`, `ln_lambda`, below) were added
+in [`2e7c14e` to `f13e917`](https://github.com/mbogden/JSPAM/tree/f13e917676f2c41661e08636d598df0390afeb6a)
+(2026-12-10), the commit `pyproject.toml` pins; at the default, Wallin's, every run is the same bit for bit.
 Routine names are given so they can be found again; line numbers drift, so only a few hard-coded
 constants link to their lines at that commit. The fork's edits to Wallin's Fortran are listed in its
 README, [Changes from the original](https://github.com/mbogden/JSPAM/tree/simr-branch#changes-from-the-original).
@@ -179,6 +181,7 @@ was chosen (`normalization`, `heat_mode`, `start`).
 | `m_halo`, `m_bulge` | 5.8, 0.3333 | 5.8, 0.3333 |
 | `h_disk`, `h_bulge` | 1.0, 0.2 | 1.0, 0.2 |
 | `lnl` | 0.001 | 0.001 |
+| `friction`, `ln_lambda` | `"wallin"`, 1 (unused) | Wallin's friction only |
 | `far_force` | `"wallin"` | `"wallin"` |
 | `r_half1`, `r_half2` | none: the unit galaxy's own | none |
 | `heat1`, `heat2` | 0, 0 | 0, 0 |
@@ -255,6 +258,58 @@ These shape the unit galaxy, so they change every force in the run.
   ln Λ in the standard formula matches it at every distance (from about 0.002 to 49).
 - **Quirk:** the density table is 0 past r = 2, so friction only acts while the secondary is inside
   r = 2. For wide encounters `lnl` has no effect at all.
+- Used only with `friction = "wallin"`, the default.
+
+#### `friction`: Wallin's, Chandrasekhar's or the overlap
+- **Code:** `"wallin"` runs Wallin's lines above, unchanged. `"chandrasekhar"` (JSPAM `chandra_drag`,
+  df_module.f90) uses the standard formula with ln Λ = `ln_lambda`, G = 1, for each galaxy:
+  `a = 4π · ln Λ · m · ρ(r) / v² · [erf(X) − 2X/√π · e^(−X²)]`, with `X = v / √(2σ²)`. ρ is the other
+  galaxy's **local density** at the distance r between the centers, dM/dr / (4πr²), and σ² its isotropic
+  Jeans dispersion there, both from the mass the gravity uses (`mass_profile`'s `"rho"` and `"sigma2"`),
+  scaled to that galaxy's mass and size, and 0 past its edge. Two terms: the secondary (mass m2) in the
+  primary's halo, and the primary (mass m1) in the secondary's. The relative orbit slows by their sum.
+  The primary is held at the origin, so its slowing appears on the secondary's center and disk; the
+  primary's disk slows with the primary, so in its frame it feels nothing.
+- **Physics:** friction depends on the speed relative to the other galaxy's halo, which is the same v for
+  both galaxies, so both terms belong, as gravity has both `m1 F1` and `m2 F2`. With SPAM's same-shaped
+  galaxies, ρ and σ² scale with mass, so both terms go as m1 · m2 and swapping the galaxies changes
+  nothing. Chandrasekhar's formula assumes a point mass in an infinite uniform halo; applied to two
+  overlapping extended galaxies it is the usual approximation of semi-analytic orbit models, not an
+  exact result. `ln_lambda` defaults to 1, about what calibrated equal-mass models find; it is to be set
+  against TNG. It is a calibrated, phenomenological drag, not derived physics.
+- **Quirk:** each term ends at its own galaxy's edge, all at once, as Wallin's does at the primary's.
+- **Time step (CHAR-1, 2026-12-10):** SPAM's fixed step (0.001) isn't checked against the drag. Two places
+  where it matters:
+  - **Wallin's, near his edge.** At low speed his drag is a brake proportional to the speed, and just
+    inside r = 2 its rate becomes huge, because his σ² falls to 0 there. At `lnl` = 0.001 the integrator
+    goes unstable only for a pair nearly at rest (speed under about 0.03) within about 0.01 of r = 2: an
+    orbit turning around almost exactly at the edge while moving almost straight in or out, an edge case.
+    At `lnl` well above 0.001 Wallin's parks pairs just inside r = 2 (CLOSE at `lnl` = 0.1 sits at
+    r = 1.954 from t = 20 to 30), partly the formula and partly the step. Use `lnl` = 0.001 or 0 with
+    Wallin's.
+  - **`"chandrasekhar"` and `"wallin_intent"` on passes inside about r = 0.05,** where the point density's
+    spike makes the drag about 20 × gravity and 10% of the speed per step at r = 0.01, even at ln Λ = 1.
+    `"overlap"` stays near 0.3% there. A pair that sinks there under `"chandrasekhar"` parks: on CLOSE at
+    the default sizes its low-speed drag rate times the step reaches about 3 at r = 0.032, past RK4's
+    stability limit (about 2.8), and the run freezes there in a 3-step cycle with spurious kinetic energy,
+    after the merge.
+
+  Check the step (e.g. by rerunning the orbit at half the step in a Python twin) if a best fit lands in
+  one of these.
+- **`"overlap"`** (JSPAM `overlap_drag`): the same two terms with each m · ρ(r), the moving galaxy's mass
+  times the halo's density at its center, replaced by the halo's density averaged over the moving
+  galaxy's mass. For both terms that is the **overlap** of the two densities,
+  `O(r) = ∫ ρ1(x) ρ2(x − r) d³x`, so `a = 4π · ln Λ · O(r) / v² · [B(X1) + B(X2)]` on the relative orbit,
+  each X from that halo's σ² weighted by the overlap. For a point-like secondary, O = m2 ρ1(r):
+  `"chandrasekhar"`'s term. O is largest at r = 0, falls steadily, and is 0 once the galaxies no longer
+  overlap (past the sum of their edges, 2 × each size scale; in practice it is negligible past about 3/4
+  of that). It removes the point formula's spike at the center, where `"chandrasekhar"` exceeds gravity
+  many times over. JSPAM builds its tables (`overlap_profile`) once for each pair of sizes and mass
+  model, from spherical shells, so a step costs one lookup. Our own extension, not a published formula.
+- **`"wallin_intent"`:** `"chandrasekhar"`'s secondary term alone: Wallin's formula as his paper describes
+  it, with the true local density, `X = v / √(2σ²)` and the primary's mass, which his tables get wrong
+  (CHAR-1). For comparison with `"wallin"`; the primary's term belongs, since both galaxies move through
+  the other's halo.
 
 #### `far_force`: the force past a galaxy's edge
 - **Code:** every table lookup goes through `df_force` (df_module.f90). `"wallin"`: the original, the
