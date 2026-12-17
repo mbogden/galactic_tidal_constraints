@@ -2138,3 +2138,77 @@ def test_every_real_targets_orbit_notes():
         counts["free_end"] += notes["rows_after"] == 0
     assert counts == {"pass": 49, "window": 48, "edge": counts["edge"], "free_end": 11}
     assert 3 <= counts["edge"] <= 12                    # three encounters cross the box edge; each holds one or more targets
+
+
+# --- Real cutouts (only when GTC_DATA_DIR holds `tng_50-1/raw_cutouts/` with these files) -------------------
+# The pair of target 62000000190717 (encounter 67000000184181) at snapshots 59 (full) to 62 (mini).
+
+CUTOUTS = Path(os.environ["GTC_DATA_DIR"]) / "tng_50-1" / "raw_cutouts" if os.environ.get("GTC_DATA_DIR") else None
+PAIR_ENCOUNTER, PAIR_SNAPS = 67000000184181, (59, 60, 61, 62)
+
+
+def real_pair_row(table, snap):
+    """The table row of the test pair at `snap`; skips the test when its cutouts aren't here."""
+    if CUTOUTS is None:
+        pytest.skip("GTC_DATA_DIR is not set")
+    row = int(np.flatnonzero((table["moi_2"] == PAIR_ENCOUNTER) & (table["snap"] == snap))[0])
+    for side in "ps":
+        if not tng.cutout_path(CUTOUTS, table[f"{side}_SubhaloIDRaw"][row]).is_file():
+            pytest.skip(f"No cutouts of the test pair at snapshot {snap} in {CUTOUTS}")
+    return row
+
+
+@pytest.fixture(scope="module")
+def real_table():
+    if DATA is None:
+        pytest.skip("GTC_DATA_DIR is not set")
+    return tng.read_table(DATA / "moi-4-targets.h5")
+
+
+@pytest.mark.parametrize("snap", PAIR_SNAPS)
+@pytest.mark.parametrize("side", ["p", "s"])
+def test_a_real_cutout_is_subfinds_particles(real_table, snap, side):
+    """TNG-0 step 5's checks, on the cutouts: their sums give the catalog's values. Measured 2026-12-17: mass
+    within 5e-8, center of mass 0.002 ckpc/h (the catalog's float32), velocity 2e-5 km/s, half-mass radius 5e-5."""
+    t, row = real_table, real_pair_row(real_table, snap)
+    cutout = tng.read_cutout(tng.cutout_path(CUTOUTS, t[f"{side}_SubhaloIDRaw"][row]), "all")
+    assert cutout["snap"] == snap == t[f"{side}_SnapNum"][row]
+    assert cutout["subhalo_id_raw"] == t[f"{side}_SubhaloIDRaw"][row]
+    center = t[f"{side}_SubhaloPos"][row]
+    positions = tng.nearest_image(cutout["positions"], center)
+    galaxy = tng.galaxy_properties(positions, cutout["velocities"], cutout["masses"])
+    assert galaxy["mass"] == pytest.approx(t[f"{side}_SubhaloMass"][row], rel=1e-6)
+    cm = tng.nearest_image(t[f"{side}_SubhaloCM"][row][None], center)[0]
+    assert galaxy["center_of_mass"] == pytest.approx(cm, abs=5e-3)
+    assert galaxy["velocity"] * np.sqrt(cutout["scale_factor"]) == pytest.approx(t[f"{side}_SubhaloVel"][row], abs=1e-3)
+    radius = tng.half_mass_radius(positions, cutout["masses"], center)
+    assert radius == pytest.approx(t[f"{side}_SubhaloHalfmassRad"][row], rel=1e-4)
+
+
+def test_real_mini_and_full_fields(real_table):
+    """Snapshot 62 is mini: `Potential` only for the black hole. Snapshot 59 is full: for every type."""
+    mini = tng.cutout_path(CUTOUTS, real_table["s_SubhaloIDRaw"][real_pair_row(real_table, 62)])
+    assert len(tng.read_cutout(mini, "bh", fields="Potential")["fields"]["Potential"]) == 1
+    with pytest.raises(ValueError, match="PartType4 has no field 'Potential'"):
+        tng.read_cutout(mini, "stars", fields="Potential")
+    full = tng.cutout_path(CUTOUTS, real_table["s_SubhaloIDRaw"][real_pair_row(real_table, 59)])
+    cutout = tng.read_cutout(full, ("dm", "stars"), fields="Potential")
+    assert len(cutout["fields"]["Potential"]) == len(cutout["masses"]) > 0
+
+
+def test_the_real_archive_is_the_cutouts_in_the_same_order(real_table):
+    """The legacy archive of 62000000190717 holds the same particles as the two cutouts, galaxy by galaxy and type by
+    type, in the same order (found 2026-12-17): so its historical labels can be tied to particle IDs by row."""
+    t, row = real_table, real_pair_row(real_table, 62)
+    archive = tng.read_archive(DATA / "target-archive-62000000190717.h5", "all")
+    pair = tng.read_pair(CUTOUTS, t["p_SubhaloIDRaw"][row], t["s_SubhaloIDRaw"][row], "all")
+    positions, _ = tng.archive_to_box(archive["positions"], archive["velocities"],
+                                      t["orbital_frame_pos_transform"][row], t["orbital_frame_vel_transform"][row])
+    for galaxy in (0, 1):
+        for kind in tng.PARTICLE_TYPES.values():
+            stored = (archive["subfind_galaxy"] == galaxy) & (archive["particle_type"] == kind)
+            served = (pair["subfind_galaxy"] == galaxy) & (pair["particle_type"] == kind)
+            assert stored.sum() == served.sum() > 0, (galaxy, kind)
+            assert archive["masses"][stored] == pytest.approx(pair["masses"][served], rel=1e-6)
+            near = tng.nearest_image(pair["positions"][served], positions[stored][0])
+            assert np.abs(positions[stored] - near).max() < 2e-3, (galaxy, kind)    # the archive's float32
