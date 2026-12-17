@@ -69,7 +69,7 @@ class SimulatorConfig:
                 to about 22% just inside its edge, where it stops (r = 2, unless r_half1 changes it). See
                 docs/spam_physics.md.
             Used only with friction="wallin" (must stay 0.001 with the others).
-            r_scale: the halo's core radius. Not a size: the galaxy still ends at r = 2. In effect a
+            r_scale: the halo's cutoff radius (its core is fixed at 1 internal unit). Not a size: the galaxy still ends at r = 2. In effect a
                 strength, since the force outside the galaxy is (10 / r_scale)**2 times the mass's.
             m_halo, m_bulge: halo and bulge masses. h_bulge: bulge scale length.
             h_disk: disk scale length, which also sets the disk's mass.
