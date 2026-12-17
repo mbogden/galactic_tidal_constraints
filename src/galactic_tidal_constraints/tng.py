@@ -1,12 +1,15 @@
 """TNG targets: the IllustrisTNG data this project already has.
 
-Two kinds of file, both HDF5, both made by the project's earlier TNG pipeline:
+Three kinds of file, all HDF5. The first two were made by the project's earlier TNG pipeline; the
+third is TNG's own, as its web API serves it:
 
     the target table      one row per encounter per snapshot: IDs, catalog values, the old
                           pipeline's own values and its frame matrices
     a target archive      one target's particles at its target snapshot
+    a cutout              one subhalo's particles at one snapshot, every type and field
 
     read_table, read_archive                return the values exactly as stored
+    cutout_path, read_cutout, read_pair     a cutout's file name; one cutout, or a pair's two, as stored
     galaxy_properties, half_mass_radius     measure a galaxy from its particles, in the units given
     archive_to_box                          take an archive's particles out of the old frame
     nearest_image                           undo the simulation box's wrap-around
@@ -235,6 +238,148 @@ def read_archive(path, particle_types=("stars",)) -> dict:
         "historical_galaxy": meta[:, 2],
         **ids,
     }
+
+
+def cutout_path(folder, subhalo_id_raw) -> Path:
+    """Where a subhalo's cutout file is: `<folder>/subhalo-<SubhaloIDRaw>.hdf5`.
+
+    `SubhaloIDRaw` is the snapshot number times 10**12 plus the SUBFIND ID within that snapshot
+    (`62000000190717` is subhalo 190717 of snapshot 62), as in the target table.
+    """
+    return Path(folder) / f"subhalo-{int(subhalo_id_raw)}.hdf5"
+
+
+def read_cutout(path, particle_types=("stars",), fields=()) -> dict:
+    """Read one TNG cutout file, as the TNG web API serves it: one subhalo's particles at one snapshot.
+
+    Args:
+        path: the cutout file (`subhalo-<SubhaloIDRaw>.hdf5`; see `cutout_path`).
+        particle_types: which particles to return: any of "gas", "dm", "stars" and "bh" (one name
+            or several), or "all". Stars by default.
+        fields: other datasets to return, by their TNG name (e.g. "Potential", "BH_Mass",
+            "GFM_Metallicity"). Every returned type that has particles must hold each one: a mini
+            snapshot has no `Potential` except for black holes, so asking for it with stars is an error.
+
+    Returns:
+        A dict, with one row per returned particle in each array. Particles come in order of type
+        (gas, dark matter, stars, black holes) and, within a type, in the file's order:
+
+        positions        (n, 3) float64   ckpc/h, in the simulation box
+        velocities       (n, 3) float32   km/s / sqrt(a): multiply by sqrt(a) for km/s
+        masses           (n,)   float32   1e10 Msun/h; dark matter's from the header's `MassTable`
+        particle_type    (n,)   int8      0 gas, 1 dark matter, 4 stars, 5 black hole
+        particle_ids     (n,)   uint64    TNG's `ParticleIDs`, the same particle at every snapshot
+        is_wind          (n,)   bool      a wind particle (a "star" with formation time <= 0);
+                                          False for every other type
+        fields           dict             each asked field: name -> array, one row per particle
+        snap             int              the snapshot
+        subhalo_id_raw   int              the subhalo's SubhaloIDRaw
+        scale_factor     float            a, the header's `Time`
+        redshift, hubble, box  float      the header's `Redshift`, `HubbleParam`, `BoxSize` (ckpc/h)
+
+    The values are as stored: raw TNG snapshot units, nothing converted (use `physical`). A cutout
+    holds the particles SUBFIND gives the subhalo, so its sums match the catalog's `SubhaloMass`,
+    `SubhaloCM` and `SubhaloVel`. Wind particles are flagged, not dropped, for the same reason. A
+    black hole's mass is its dynamical `Masses`; its `BH_Mass` can be asked for in `fields`.
+
+    A type the subhalo has no particles of is absent from the file and gives no rows. Each type's
+    length is checked against the header's `NumPart_ThisFile`, so a cut-off file is an error.
+    """
+    if isinstance(particle_types, str):
+        particle_types = (particle_types,)
+    if isinstance(fields, str):
+        fields = (fields,)
+    if "all" in particle_types:
+        wanted = sorted(PARTICLE_TYPES.values())
+    else:
+        unknown = [name for name in particle_types if name not in PARTICLE_TYPES]
+        if unknown or not particle_types:
+            raise ValueError(f"Unknown particle type {unknown[0] if unknown else particle_types!r}. "
+                             f"Known: {list(PARTICLE_TYPES)} or 'all'")
+        wanted = sorted({PARTICLE_TYPES[name] for name in particle_types})
+
+    with _open(path, "Cutout") as file:
+        if "Header" not in file:
+            raise ValueError(f"Cutout {path} has no Header")
+        header = file["Header"].attrs
+        snap, counts = int(header["SnapshotNumber"]), np.asarray(header["NumPart_ThisFile"])
+        dm_mass = float(header["MassTable"][PARTICLE_TYPES["dm"]])
+        parts = {name: [] for name in ("positions", "velocities", "masses", "particle_type", "particle_ids", "is_wind")}
+        extra = {name: [] for name in fields}
+        for kind in wanted:
+            group = f"PartType{kind}"
+            if group not in file:
+                if counts[kind]:
+                    raise ValueError(f"Cutout {path}: the header counts {counts[kind]} particles of "
+                                     f"type {kind} but the file has no {group}")
+                continue
+            data = file[group]
+            n = len(data["Coordinates"])
+            if n != counts[kind]:
+                raise ValueError(f"Cutout {path}: {group} has {n} particles but the header counts {counts[kind]}")
+            parts["positions"].append(data["Coordinates"][...].astype(np.float64, copy=False))
+            parts["velocities"].append(data["Velocities"][...].astype(np.float32, copy=False))
+            parts["masses"].append(np.full(n, dm_mass, dtype=np.float32) if kind == PARTICLE_TYPES["dm"]
+                                   else data["Masses"][...].astype(np.float32, copy=False))
+            parts["particle_type"].append(np.full(n, kind, dtype=np.int8))
+            parts["particle_ids"].append(data["ParticleIDs"][...].astype(np.uint64, copy=False))
+            parts["is_wind"].append(data["GFM_StellarFormationTime"][...] <= 0 if kind == PARTICLE_TYPES["stars"]
+                                    else np.zeros(n, dtype=bool))
+            for name in fields:
+                if name not in data:
+                    raise ValueError(f"Cutout {path} (snapshot {snap}): {group} has no field {name!r}")
+                extra[name].append(data[name][...])
+        result = {
+            "snap": snap,
+            "subhalo_id_raw": snap * 10**12 + int(header["CutoutID"]),
+            "scale_factor": float(header["Time"]),
+            "redshift": float(header["Redshift"]),
+            "hubble": float(header["HubbleParam"]),
+            "box": float(header["BoxSize"]),
+        }
+
+    empty = {"positions": np.empty((0, 3)), "velocities": np.empty((0, 3), dtype=np.float32),
+             "masses": np.empty(0, dtype=np.float32), "particle_type": np.empty(0, dtype=np.int8),
+             "particle_ids": np.empty(0, dtype=np.uint64), "is_wind": np.empty(0, dtype=bool)}
+    for name, pieces in parts.items():
+        result[name] = np.concatenate(pieces) if pieces else empty[name]
+    result["fields"] = {name: np.concatenate(pieces) if pieces else np.empty(0) for name, pieces in extra.items()}
+    return result
+
+
+def read_pair(folder, p_id, s_id, particle_types=("stars",), fields=()) -> dict:
+    """Read both galaxies of a pair at one snapshot from their cutouts, joined.
+
+    Args:
+        folder: the folder holding the cutouts (`subhalo-<SubhaloIDRaw>.hdf5`).
+        p_id, s_id: the primary's and the secondary's SubhaloIDRaw, of the same snapshot.
+        particle_types, fields: as in `read_cutout`.
+
+    Returns:
+        The primary's particles, then the secondary's, in the arrays `read_cutout` gives, with:
+
+        subfind_galaxy   (n,) int8   the galaxy SUBFIND gives the particle to: 0 primary, 1 secondary
+        p_id, s_id       int         the two SubhaloIDRaw
+
+        and the snapshot's `snap`, `scale_factor`, `redshift`, `hubble` and `box`. The shape matches
+        `read_archive`'s, without `historical_galaxy`.
+    """
+    p_id, s_id = int(p_id), int(s_id)
+    if p_id // 10**12 != s_id // 10**12:
+        raise ValueError(f"The pair {p_id}, {s_id} is from two snapshots")
+    galaxies = [read_cutout(cutout_path(folder, sid), particle_types, fields) for sid in (p_id, s_id)]
+    for sid, galaxy in zip((p_id, s_id), galaxies):
+        if galaxy["subhalo_id_raw"] != sid:
+            raise ValueError(f"The cutout for {sid} holds subhalo {galaxy['subhalo_id_raw']}")
+    result = {name: galaxies[0][name] for name in ("snap", "scale_factor", "redshift", "hubble", "box")}
+    for name in ("positions", "velocities", "masses", "particle_type", "particle_ids", "is_wind"):
+        result[name] = np.concatenate([galaxy[name] for galaxy in galaxies])
+    result["fields"] = {name: np.concatenate([galaxy["fields"][name] for galaxy in galaxies])
+                        for name in galaxies[0]["fields"]}
+    result["subfind_galaxy"] = np.repeat(np.array([0, 1], dtype=np.int8),
+                                         [len(galaxy["masses"]) for galaxy in galaxies])
+    result["p_id"], result["s_id"] = p_id, s_id
+    return result
 
 
 def _particles(positions, velocities, masses):

@@ -1,4 +1,4 @@
-"""Tests for tng.py: reading the target table and a target archive, measuring a galaxy, and units.
+"""Tests for tng.py: reading the target table, a target archive and cutouts, measuring a galaxy, and units.
 
 The first sections use small made-up files and particles and always run. The last section reads the real files and
 runs only when the environment variable GTC_DATA_DIR names the workspace's data folder (the one
@@ -1260,6 +1260,183 @@ def test_spams_unit_galaxy_is_the_same_size_whatever_its_mass():
     wide = sim.mass_profile(sim.SimulatorConfig(r_scale=50.0))                      # a larger r_scale does not spread it further
     assert float(np.interp(2.0, wide["radius"], wide["total"])) == pytest.approx(1.0, abs=0.001)
     assert profile["radius"][-1] == pytest.approx(10.0, abs=0.01)                   # the force table ends at 10 lengths (150 kpc)
+
+
+# --- Cutouts ---------------------------------------------------------------------------------------------
+
+DM_MASS = 3.07367709e-05
+
+
+def write_cutout(path, snap=62, subfind_id=190717, gas=2, dm=3, stars=3, bh=1, potential=False):
+    """A cutout laid out as the TNG API serves one: Header, then PartType0/1/4/5 (a type with no
+    particles is left out). Values encode type and row: positions (type*100 + row, ...).
+    The last star is a wind particle. `potential` adds `Potential` to every type, as a full snapshot has."""
+    counts = {0: gas, 1: dm, 4: stars, 5: bh}
+    with h5py.File(path, "w") as file:
+        header = file.create_group("Header")
+        header.attrs["SnapshotNumber"] = snap
+        header.attrs["CutoutID"] = subfind_id
+        header.attrs["CutoutType"] = "subhalo"
+        header.attrs["Time"] = 0.6167
+        header.attrs["Redshift"] = 0.6216
+        header.attrs["HubbleParam"] = 0.6774
+        header.attrs["BoxSize"] = 35000.0
+        header.attrs["MassTable"] = np.array([0.0, DM_MASS, 0.0, 5.73879010e-06, 0.0, 0.0])
+        header.attrs["NumPart_ThisFile"] = np.array([gas, dm, 0, 0, stars, bh], dtype=np.int32)
+        for kind, n in counts.items():
+            if not n:
+                continue
+            group = file.create_group(f"PartType{kind}")
+            rows = np.arange(n, dtype=np.float64)
+            group["Coordinates"] = np.stack([kind * 100 + rows, rows + 0.5, rows + 0.25], axis=1)
+            group["Velocities"] = np.stack([kind * 10 + rows] * 3, axis=1).astype(np.float32)
+            group["ParticleIDs"] = (kind * 1000 + np.arange(n)).astype(np.uint64)
+            if kind != 1:
+                group["Masses"] = (kind + 0.5 + rows).astype(np.float32)
+            if kind == 4:
+                formed = np.full(n, 0.5, dtype=np.float32)
+                formed[-1] = -0.1
+                group["GFM_StellarFormationTime"] = formed
+            if kind == 5:
+                group["BH_Mass"] = np.full(n, 0.01, dtype=np.float32)
+            if kind == 5 or potential:
+                group["Potential"] = np.full(n, -float(kind), dtype=np.float32)
+
+
+@pytest.fixture
+def cutout_file(tmp_path):
+    path = tmp_path / "subhalo-62000000190717.hdf5"
+    write_cutout(path)
+    return path
+
+
+def test_cutout_path_names_the_file_by_subhalo_id(tmp_path):
+    assert tng.cutout_path(tmp_path, 62000000190717) == tmp_path / "subhalo-62000000190717.hdf5"
+    assert tng.cutout_path(str(tmp_path), np.int64(62000000190717)).name == "subhalo-62000000190717.hdf5"
+
+
+def test_a_cutout_is_read_as_stored(cutout_file):
+    cutout = tng.read_cutout(cutout_file, "all")
+    assert cutout["particle_type"].tolist() == [0, 0, 1, 1, 1, 4, 4, 4, 5]
+    assert cutout["positions"][:, 0].tolist() == [0, 1, 100, 101, 102, 400, 401, 402, 500]
+    assert cutout["velocities"][5].tolist() == [40.0, 40.0, 40.0]
+    assert cutout["particle_ids"].tolist() == [0, 1, 1000, 1001, 1002, 4000, 4001, 4002, 5000]
+    assert cutout["masses"][[0, 5, 8]].tolist() == [0.5, 4.5, 5.5]
+    assert (cutout["snap"], cutout["subhalo_id_raw"]) == (62, 62000000190717)
+    assert (cutout["scale_factor"], cutout["hubble"], cutout["box"]) == (0.6167, 0.6774, 35000.0)
+    assert cutout["redshift"] == pytest.approx(0.6216)
+
+
+def test_dark_matter_gets_the_header_mass(cutout_file):
+    cutout = tng.read_cutout(cutout_file, "dm")
+    assert cutout["masses"].tolist() == pytest.approx([DM_MASS] * 3)
+
+
+def test_cutout_dtypes(cutout_file):
+    cutout = tng.read_cutout(cutout_file, "all")
+    assert cutout["positions"].dtype == np.float64        # kept at the file's precision: 35,000 ckpc/h box
+    assert cutout["velocities"].dtype == np.float32 and cutout["masses"].dtype == np.float32
+    assert cutout["particle_type"].dtype == np.int8 and cutout["particle_ids"].dtype == np.uint64
+    assert cutout["is_wind"].dtype == bool
+    assert all(type(cutout[name]) is int for name in ("snap", "subhalo_id_raw"))
+
+
+def test_wind_particles_are_flagged_not_dropped(cutout_file):
+    cutout = tng.read_cutout(cutout_file, "all")
+    assert cutout["is_wind"].tolist() == [False] * 7 + [True, False]
+    assert len(tng.read_cutout(cutout_file)["masses"]) == 3
+
+
+@pytest.mark.parametrize("asked, kept", [
+    ("stars", [4, 4, 4]),
+    (("bh", "gas"), [0, 0, 5]),                           # always in order of type, whatever the order asked
+    (("stars", "all"), [0, 0, 1, 1, 1, 4, 4, 4, 5]),
+])
+def test_only_the_asked_types_are_read(cutout_file, asked, kept):
+    assert tng.read_cutout(cutout_file, asked)["particle_type"].tolist() == kept
+
+
+@pytest.mark.parametrize("asked", ["star", ("stars", "wind"), ()])
+def test_an_unknown_type_is_an_error_in_a_cutout(cutout_file, asked):
+    with pytest.raises(ValueError, match="Unknown particle type"):
+        tng.read_cutout(cutout_file, asked)
+
+
+def test_a_type_the_subhalo_lacks_gives_no_rows(tmp_path):
+    path = tmp_path / "c.hdf5"
+    write_cutout(path, gas=0, bh=0)
+    assert tng.read_cutout(path, "all")["particle_type"].tolist() == [1, 1, 1, 4, 4, 4]
+    empty = tng.read_cutout(path, ("gas", "bh"), fields="Masses")
+    assert empty["positions"].shape == (0, 3) and empty["masses"].shape == (0,)
+    assert empty["fields"]["Masses"].shape == (0,)
+
+
+def test_asked_fields_are_returned_row_by_row(cutout_file):
+    cutout = tng.read_cutout(cutout_file, ("stars", "bh"), fields=("Masses", "Coordinates"))
+    assert cutout["fields"]["Masses"].tolist() == cutout["masses"].tolist()
+    assert cutout["fields"]["Coordinates"].tolist() == cutout["positions"].tolist()
+    assert tng.read_cutout(cutout_file, "bh", fields="BH_Mass")["fields"]["BH_Mass"].tolist() == pytest.approx([0.01])
+
+
+def test_a_field_missing_at_a_mini_snapshot_is_named(cutout_file):
+    assert tng.read_cutout(cutout_file, "bh", fields="Potential")["fields"]["Potential"].tolist() == [-5.0]
+    with pytest.raises(ValueError, match=r"snapshot 62\): PartType4 has no field 'Potential'"):
+        tng.read_cutout(cutout_file, ("stars", "bh"), fields="Potential")
+
+
+def test_a_full_snapshot_field_is_read_when_present(tmp_path):
+    path = tmp_path / "c.hdf5"
+    write_cutout(path, snap=59, potential=True)
+    cutout = tng.read_cutout(path, ("dm", "stars"), fields="Potential")
+    assert cutout["fields"]["Potential"].tolist() == [-1.0] * 3 + [-4.0] * 3
+
+
+def test_a_cut_off_cutout_is_an_error(cutout_file):
+    with h5py.File(cutout_file, "r+") as file:
+        file["Header"].attrs["NumPart_ThisFile"] = np.array([2, 4, 0, 0, 3, 1], dtype=np.int32)
+    with pytest.raises(ValueError, match="PartType1 has 3 particles but the header counts 4"):
+        tng.read_cutout(cutout_file, "dm")
+    tng.read_cutout(cutout_file, "stars")                 # only the types read are checked
+
+
+def test_a_type_counted_but_missing_is_an_error(cutout_file):
+    with h5py.File(cutout_file, "r+") as file:
+        del file["PartType0"]
+    with pytest.raises(ValueError, match="no PartType0"):
+        tng.read_cutout(cutout_file, "gas")
+
+
+def test_a_missing_cutout_is_named(tmp_path):
+    with pytest.raises(FileNotFoundError, match="Cutout not found"):
+        tng.read_cutout(tmp_path / "subhalo-1.hdf5")
+
+
+@pytest.fixture
+def pair_folder(tmp_path):
+    write_cutout(tmp_path / "subhalo-62000000190717.hdf5")
+    write_cutout(tmp_path / "subhalo-62000000190720.hdf5", subfind_id=190720, gas=0, dm=2, stars=2, bh=1)
+    return tmp_path
+
+
+def test_a_pair_is_the_primary_then_the_secondary(pair_folder):
+    pair = tng.read_pair(pair_folder, 62000000190717, 62000000190720, "all", fields="ParticleIDs")
+    assert pair["subfind_galaxy"].tolist() == [0] * 9 + [1] * 5
+    assert pair["particle_type"].tolist() == [0, 0, 1, 1, 1, 4, 4, 4, 5, 1, 1, 4, 4, 5]
+    assert pair["is_wind"].tolist() == [False] * 7 + [True, False] + [False] * 3 + [True, False]
+    assert pair["fields"]["ParticleIDs"].tolist() == pair["particle_ids"].tolist() and pair["positions"].shape == (14, 3)
+    assert (pair["p_id"], pair["s_id"], pair["snap"]) == (62000000190717, 62000000190720, 62)
+    assert pair["subfind_galaxy"].dtype == np.int8
+
+
+def test_a_pair_from_two_snapshots_is_an_error(pair_folder):
+    with pytest.raises(ValueError, match="from two snapshots"):
+        tng.read_pair(pair_folder, 62000000190717, 61000000186582)
+
+
+def test_a_cutout_holding_another_subhalo_is_an_error(pair_folder):
+    write_cutout(pair_folder / "subhalo-62000000190720.hdf5", subfind_id=190719)
+    with pytest.raises(ValueError, match="cutout for 62000000190720 holds subhalo 62000000190719"):
+        tng.read_pair(pair_folder, 62000000190717, 62000000190720)
 
 
 # --- The real files (only when GTC_DATA_DIR is set) ------------------------------------------------------
